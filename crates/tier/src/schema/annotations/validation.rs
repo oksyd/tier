@@ -2,33 +2,39 @@ use std::cmp::Ordering;
 
 use serde_json::{Map, Number, Value};
 
-use crate::metadata::{ValidationNumber, ValidationRule, ValidationValue};
+use crate::metadata::{
+    FieldMetadata, ValidationLevel, ValidationNumber, ValidationRule, ValidationValue,
+};
 use crate::number::{
     compare_json_numbers, json_number_as_i128, json_number_from_i128, json_number_from_u128,
 };
 
 pub(super) fn apply_validation_schema_keywords(
     object: &mut Map<String, Value>,
-    rules: &[ValidationRule],
+    field: &FieldMetadata,
 ) {
-    apply_validation_schema_keywords_with_policy(object, rules, IncompatibleTypePolicy::Ignore);
+    apply_validation_schema_keywords_with_policy(object, field, IncompatibleTypePolicy::Ignore);
 }
 
 fn apply_validation_schema_keywords_with_policy(
     object: &mut Map<String, Value>,
-    rules: &[ValidationRule],
+    field: &FieldMetadata,
     incompatible_type_policy: IncompatibleTypePolicy,
 ) {
-    apply_node_validation_schema_keywords(object, rules, incompatible_type_policy);
-    apply_combinator_validation_schema_keywords(object, rules);
+    apply_node_validation_schema_keywords(object, field, incompatible_type_policy);
+    apply_combinator_validation_schema_keywords(object, field);
 }
 
 fn apply_node_validation_schema_keywords(
     object: &mut Map<String, Value>,
-    rules: &[ValidationRule],
+    field: &FieldMetadata,
     incompatible_type_policy: IncompatibleTypePolicy,
 ) {
-    for rule in rules {
+    for rule in field
+        .validations
+        .iter()
+        .filter(|rule| field.validation_level_for(rule) == ValidationLevel::Error)
+    {
         match rule {
             ValidationRule::NonEmpty => apply_non_empty(object),
             ValidationRule::Min(value) => {
@@ -150,7 +156,7 @@ fn apply_node_validation_schema_keywords(
 
 fn apply_combinator_validation_schema_keywords(
     object: &mut Map<String, Value>,
-    rules: &[ValidationRule],
+    field: &FieldMetadata,
 ) {
     for keyword in ["allOf", "anyOf", "oneOf"] {
         let Some(children) = object.get_mut(keyword).and_then(Value::as_array_mut) else {
@@ -162,7 +168,7 @@ fn apply_combinator_validation_schema_keywords(
                 // annotations may legitimately land on schema nodes with mixed shapes.
                 apply_validation_schema_keywords_with_policy(
                     child,
-                    rules,
+                    field,
                     IncompatibleTypePolicy::MarkUnsatisfiable,
                 );
             }

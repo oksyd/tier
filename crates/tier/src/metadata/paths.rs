@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::ConfigError;
 use crate::path::{
-    normalize_path, path_matches_pattern, path_segments, render_path_with_explicit_array_segments,
+    path_matches_pattern, path_segments, render_path_with_explicit_array_segments,
+    rewrite_alias_path,
 };
 
 use super::{MetadataMatchScore, MetadataPathSpec};
@@ -188,8 +189,16 @@ pub(super) fn alias_patterns_are_ambiguous(
     }
 
     let sample_path = alias_overlap_sample_path(left_alias, right_alias);
-    rewrite_alias_sample(&sample_path, left_alias, left_canonical)
-        != rewrite_alias_sample(&sample_path, right_alias, right_canonical)
+    let concrete_segments = path_segments(&sample_path);
+    rewrite_alias_path(
+        &concrete_segments,
+        &path_segments(left_alias),
+        left_canonical,
+    ) != rewrite_alias_path(
+        &concrete_segments,
+        &path_segments(right_alias),
+        right_canonical,
+    )
 }
 
 fn alias_rank(alias: &str) -> (usize, usize) {
@@ -213,28 +222,4 @@ pub(super) fn alias_overlap_sample_path(left: &str, right: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(".")
-}
-
-fn rewrite_alias_sample(path: &str, alias: &str, canonical: &str) -> String {
-    let concrete_segments = path_segments(path);
-    let alias_segments = path_segments(alias);
-    let canonical_segments = path_segments(canonical);
-
-    let mut rewritten = canonical_segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            if *segment == "*" && alias_segments.get(index) == Some(&"*") {
-                concrete_segments[index].to_owned()
-            } else {
-                (*segment).to_owned()
-            }
-        })
-        .collect::<Vec<_>>();
-    rewritten.extend(
-        concrete_segments[alias_segments.len()..]
-            .iter()
-            .map(|segment| (*segment).to_owned()),
-    );
-    normalize_path(&rewritten.join("."))
 }

@@ -5,13 +5,9 @@ use serde_json::Value;
 use crate::path::join_path;
 use crate::schema::{legacy_additional_items_for_schema, resolve_schema_ref};
 
-pub(super) fn schema_secret_paths<T>() -> BTreeSet<String>
-where
-    T: schemars::JsonSchema,
-{
-    let schema = crate::schema::json_schema_for::<T>();
+pub(super) fn schema_secret_paths(schema: &Value) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
-    collect_secret_paths_from_schema(&schema, &schema, "", &mut paths, &mut BTreeSet::new());
+    collect_secret_paths_from_schema(schema, schema, "", &mut paths, &mut BTreeSet::new());
     paths
 }
 
@@ -109,17 +105,9 @@ fn collect_secret_paths_from_schema(
 
 /// Follow recursive schemas alongside the finite input value. Reference cycles
 /// at the same value are stopped; descending into a child starts a new chain.
-pub(super) fn secret_paths_for_value<T: schemars::JsonSchema>(value: &Value) -> BTreeSet<String> {
-    let schema = crate::schema::json_schema_for::<T>();
+pub(super) fn secret_paths_for_value(schema: &Value, value: &Value) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
-    collect_value_secrets(
-        &schema,
-        &schema,
-        value,
-        "",
-        &mut paths,
-        &mut BTreeSet::new(),
-    );
+    collect_value_secrets(schema, schema, value, "", &mut paths, &mut BTreeSet::new());
     paths
 }
 

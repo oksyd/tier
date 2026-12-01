@@ -3,12 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::metadata::paths::normalize_metadata_path_with_explicit_arrays;
 use crate::metadata::validation::normalize_check_specs;
 
-use super::super::{ConfigMetadata, FieldMetadata, ValidationCheckSpec};
+use super::super::{ConfigMetadata, FieldMetadata};
 
 impl ConfigMetadata {
     pub(super) fn normalize(&mut self) {
-        let mut merged = BTreeMap::<(String, BTreeSet<usize>), FieldMetadata>::new();
-        for mut field in self.fields.drain(..) {
+        for field in &mut self.fields {
             let (path, parsed_explicit_array_segments) =
                 normalize_metadata_path_with_explicit_arrays(&field.path);
             field.path = path;
@@ -16,11 +15,10 @@ impl ConfigMetadata {
                 field.path_explicit_array_segments = parsed_explicit_array_segments;
             }
             field.alias_explicit_array_segments = normalize_alias_explicit_array_segments(
-                field.alias_explicit_array_segments,
+                std::mem::take(&mut field.alias_explicit_array_segments),
                 field.aliases.iter().map(String::as_str),
             );
-            field.aliases = field
-                .aliases
+            field.aliases = std::mem::take(&mut field.aliases)
                 .into_iter()
                 .map(|alias| {
                     let (alias, parsed_explicit_array_segments) =
@@ -40,34 +38,29 @@ impl ConfigMetadata {
             field
                 .alias_explicit_array_segments
                 .retain(|alias, _| field.aliases.contains(alias));
-            let key = field_merge_key(&field);
-            match merged.get_mut(&key) {
-                Some(existing) => existing.merge_from(field),
-                None => {
-                    merged.insert(key, field);
-                }
+        }
+
+        // Stable sorting preserves declaration order within each path so later
+        // annotations still override earlier ones when duplicates are merged.
+        self.fields
+            .sort_by(|left, right| field_merge_key(left).cmp(&field_merge_key(right)));
+        let mut merged = Vec::<FieldMetadata>::with_capacity(self.fields.len());
+        for field in self.fields.drain(..) {
+            if let Some(existing) = merged.last_mut()
+                && field_merge_key(existing) == field_merge_key(&field)
+            {
+                existing.merge_from(field);
+            } else {
+                merged.push(field);
             }
         }
-        self.fields = merged.into_values().collect();
-        let pending_check_specs = self
-            .pending_checks
-            .drain(..)
-            .filter_map(ValidationCheckSpec::from_public);
-        self.check_specs =
-            normalize_check_specs(self.check_specs.drain(..).chain(pending_check_specs));
-        self.checks = self
-            .check_specs
-            .iter()
-            .map(ValidationCheckSpec::to_public)
-            .collect();
+        self.fields = merged;
+        self.check_specs = normalize_check_specs(self.check_specs.drain(..));
     }
 }
 
-fn field_merge_key(field: &FieldMetadata) -> (String, BTreeSet<usize>) {
-    (
-        field.path.clone(),
-        field.path_explicit_array_segments.clone(),
-    )
+pub(super) fn field_merge_key(field: &FieldMetadata) -> (&str, &BTreeSet<usize>) {
+    (&field.path, &field.path_explicit_array_segments)
 }
 
 fn normalize_alias_explicit_array_segments<'a>(

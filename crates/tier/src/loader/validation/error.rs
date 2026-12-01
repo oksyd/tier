@@ -15,18 +15,13 @@ const REDACTED: &str = "***redacted***";
 pub(in crate::loader) fn enrich_validation_errors(
     errors: &mut ValidationErrors,
     report: &ConfigReport,
-    secret_paths: &BTreeSet<String>,
 ) {
     for error in errors.iter_mut() {
-        enrich_validation_error(error, report, secret_paths);
+        enrich_validation_error(error, report);
     }
 }
 
-pub(super) fn enrich_validation_error(
-    error: &mut ValidationError,
-    report: &ConfigReport,
-    secret_paths: &BTreeSet<String>,
-) {
+pub(super) fn enrich_validation_error(error: &mut ValidationError, report: &ConfigReport) {
     let mut paths = std::iter::once(error.path.as_str())
         .chain(error.related_paths.iter().map(String::as_str))
         .filter(|path| !path.is_empty())
@@ -37,7 +32,8 @@ pub(super) fn enrich_validation_error(
     let mut seen = BTreeSet::new();
     let mut provenance = Vec::new();
     let mut sensitive = paths.iter().any(|path| {
-        secret_paths
+        report
+            .secret_paths()
             .iter()
             .any(|secret| path_overlaps_pattern(path, secret))
     });

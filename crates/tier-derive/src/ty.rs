@@ -1,7 +1,7 @@
 use syn::{GenericArgument, PathArguments, Type};
 
 pub(crate) fn is_secret_type(ty: &Type) -> bool {
-    matches!(last_type_ident(ty).as_deref(), Some("Secret"))
+    matches!(last_type_ident(ty), Some(ident) if ident == "Secret")
 }
 
 pub(crate) fn metadata_target_type(ty: &Type) -> &Type {
@@ -12,25 +12,9 @@ pub(crate) fn metadata_target_type(ty: &Type) -> &Type {
 }
 
 pub(crate) fn metadata_inner_type(ty: &Type) -> Option<&Type> {
-    let Type::Path(type_path) = ty else {
-        return None;
-    };
-    let segment = type_path.path.segments.last()?;
-    match segment.ident.to_string().as_str() {
-        "Option" | "Box" | "Arc" => match &segment.arguments {
-            PathArguments::AngleBracketed(arguments) => {
-                arguments.args.iter().find_map(|argument| {
-                    if let GenericArgument::Type(ty) = argument {
-                        Some(ty)
-                    } else {
-                        None
-                    }
-                })
-            }
-            _ => None,
-        },
-        _ => None,
-    }
+    ["Option", "Box", "Arc"]
+        .into_iter()
+        .find_map(|wrapper| wrapper_inner_type(ty, wrapper))
 }
 
 pub(crate) fn option_inner_type(ty: &Type) -> Option<&Type> {
@@ -61,21 +45,17 @@ fn wrapper_inner_type<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
     }
 }
 
-fn last_type_ident(ty: &Type) -> Option<String> {
+fn last_type_ident(ty: &Type) -> Option<&syn::Ident> {
     let Type::Path(type_path) = ty else {
         return None;
     };
-    type_path
-        .path
-        .segments
-        .last()
-        .map(|segment| segment.ident.to_string())
+    type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
 pub(crate) fn supports_append_strategy(ty: &Type) -> bool {
     let Some(inner) = metadata_inner_type(ty) else {
         return matches!(ty, Type::Array(_))
-            || matches!(last_type_ident(ty).as_deref(), Some("Vec"));
+            || matches!(last_type_ident(ty), Some(ident) if ident == "Vec");
     };
     supports_append_strategy(inner)
 }

@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::ConfigMetadata;
 use crate::error::ValidationErrors;
 use crate::patch::DeferredPatchLayer;
-use crate::{ConfigMetadata, EnvDecoder};
 
 mod args;
 mod builder;
@@ -35,6 +34,7 @@ mod validation;
 
 pub use self::args::ArgsSource;
 pub use self::env::EnvSource;
+use self::env_decoder::RegisteredEnvDecoder;
 pub use self::file::{FileFormat, FileSource};
 pub use self::layer::Layer;
 use self::layer::PendingCustomLayer;
@@ -42,14 +42,14 @@ pub use self::loaded::LoadedConfig;
 pub use self::migration::{
     ConfigMigration, ConfigMigrationKind, MigrationConflictPolicy, UnknownFieldPolicy,
 };
-pub(crate) use self::path::record_direct_array_state;
+pub(crate) use self::path::{record_direct_array_state, record_indexed_array_state};
 use self::secret_path::SecretPathSpec;
 pub use self::source::{SourceKind, SourceTrace};
 pub(crate) use self::trace::is_secret_path;
 
 type Normalizer = Box<dyn Fn(&mut Value) -> Result<(), String> + Send + Sync>;
 type Validator<T> = Box<dyn Fn(&T) -> Result<(), ValidationErrors> + Send + Sync>;
-type CustomEnvDecoder = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
+type CustomEnvDecoder = Box<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
 
 struct NamedNormalizer {
     name: String,
@@ -99,6 +99,11 @@ struct NamedValidator<T> {
 /// ```
 pub struct ConfigLoader<T> {
     defaults: Result<Value, serde_json::Error>,
+    options: LoadOptions<T>,
+}
+
+struct LoadOptions<T> {
+    defaults_are_typed: bool,
     files: Vec<FileSource>,
     env_sources: Vec<EnvSource>,
     args_source: Option<ArgsSource>,
@@ -106,13 +111,13 @@ pub struct ConfigLoader<T> {
     typed_arg_layers: Vec<DeferredPatchLayer>,
     metadata: ConfigMetadata,
     secret_paths: BTreeSet<SecretPathSpec>,
-    dynamic_secret_paths: Option<fn(&Value) -> BTreeSet<String>>,
+    #[cfg(feature = "schema")]
+    secret_schema: Option<Value>,
     normalizers: Vec<NamedNormalizer>,
     validators: Vec<NamedValidator<T>>,
     profile: Option<String>,
     unknown_field_policy: UnknownFieldPolicy,
-    env_decoders: BTreeMap<String, EnvDecoder>,
-    custom_env_decoders: BTreeMap<String, CustomEnvDecoder>,
+    env_decoders: BTreeMap<String, RegisteredEnvDecoder>,
     config_version: Option<(String, u32)>,
     migrations: Vec<ConfigMigration>,
     target: PhantomData<fn() -> T>,

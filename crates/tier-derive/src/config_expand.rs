@@ -40,7 +40,7 @@ pub(crate) fn expand_tier_config(input: DeriveInput) -> syn::Result<proc_macro2:
             fn metadata() -> ::tier::ConfigMetadata {
                 let mut metadata = ::tier::ConfigMetadata::new();
                 #(#field_tokens)*
-                #(#check_tokens)*
+                #check_tokens
                 metadata
             }
         }

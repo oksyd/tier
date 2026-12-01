@@ -27,9 +27,8 @@ fn migrations_preserve_secret_values_in_final_and_historical_reports() {
         );
         assert!(!format!("{:?}", loaded.report()).contains("private-credential"));
         assert!(
-            !loaded
-                .report()
-                .audit_json_pretty()
+            !serde_json::to_string_pretty(&loaded.report().audit_report())
+                .unwrap()
                 .contains("private-credential")
         );
     }

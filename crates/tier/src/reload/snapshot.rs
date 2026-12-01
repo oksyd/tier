@@ -15,7 +15,7 @@ where
     /// a new snapshot without invalidating snapshots already held by readers.
     #[must_use]
     pub fn snapshot(&self) -> Arc<LoadedConfig<T>> {
-        Arc::clone(&read_lock(&self.state))
+        Arc::clone(&read_lock(&self.shared.snapshot))
     }
 
     /// Returns a cloned copy of the current configuration report.

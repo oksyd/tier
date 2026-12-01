@@ -1,61 +1,46 @@
-use quote::quote;
+use proc_macro2::Span;
+use quote::quote_spanned;
 use syn::Type;
 
 use crate::ty::{option_inner_type, patch_inner_type};
 
-pub(super) fn generate_nested_patch_tokens(
+pub(super) fn generate_patch_tokens(
     field_ty: &Type,
-    field_access: proc_macro2::TokenStream,
+    mut field_access: proc_macro2::TokenStream,
     path_expr: proc_macro2::TokenStream,
+    nested: bool,
 ) -> proc_macro2::TokenStream {
-    if option_inner_type(field_ty).is_some() {
-        quote! {
-            if let ::std::option::Option::Some(value) = #field_access {
-                let __tier_path = #path_expr;
-                ::tier::TierPatch::write_layer(value, __tier_builder, &__tier_path)?;
-            }
-        }
-    } else if patch_inner_type(field_ty).is_some() {
-        quote! {
-            if let ::std::option::Option::Some(value) = #field_access.as_ref() {
-                let __tier_path = #path_expr;
-                ::tier::TierPatch::write_layer(value, __tier_builder, &__tier_path)?;
-            }
-        }
+    let span = Span::mixed_site();
+    let is_patch = patch_inner_type(field_ty).is_some();
+    let optional = is_patch || option_inner_type(field_ty).is_some();
+    let value = if optional {
+        quote_spanned! {span=> __tier_value }
     } else {
-        quote! {
-            {
-                let __tier_path = #path_expr;
-                ::tier::TierPatch::write_layer(#field_access, __tier_builder, &__tier_path)?;
-            }
-        }
-    }
-}
+        field_access.clone()
+    };
+    let write = if nested {
+        quote_spanned! {span=> ::tier::TierPatch::write_layer(#value, __tier_builder, &__tier_path)?; }
+    } else {
+        quote_spanned! {span=> __tier_builder.insert_serialized(&__tier_path, #value)?; }
+    };
+    let body = quote_spanned! {span=>
+        let __tier_path = #path_expr;
+        #write
+    };
 
-pub(super) fn generate_leaf_patch_tokens(
-    field_ty: &Type,
-    field_access: proc_macro2::TokenStream,
-    path_expr: proc_macro2::TokenStream,
-) -> proc_macro2::TokenStream {
-    if option_inner_type(field_ty).is_some() {
-        quote! {
-            if let ::std::option::Option::Some(value) = #field_access {
-                let __tier_path = #path_expr;
-                __tier_builder.insert_serialized(&__tier_path, value)?;
-            }
+    if optional {
+        if is_patch {
+            field_access = quote_spanned! {span=> (#field_access).as_ref() };
         }
-    } else if patch_inner_type(field_ty).is_some() {
-        quote! {
-            if let ::std::option::Option::Some(value) = #field_access.as_ref() {
-                let __tier_path = #path_expr;
-                __tier_builder.insert_serialized(&__tier_path, value)?;
+        quote_spanned! {span=>
+            if let ::std::option::Option::Some(__tier_value) = #field_access {
+                #body
             }
         }
     } else {
-        quote! {
+        quote_spanned! {span=>
             {
-                let __tier_path = #path_expr;
-                __tier_builder.insert_serialized(&__tier_path, #field_access)?;
+                #body
             }
         }
     }

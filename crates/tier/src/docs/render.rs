@@ -1,9 +1,4 @@
-use serde_json::Value;
-
-use crate::{
-    JsonSchema, TierMetadata,
-    export::{json_pretty, json_value},
-};
+use crate::{JsonSchema, TierMetadata};
 
 use super::{ENV_DOCS_FORMAT_VERSION, EnvDocOptions, EnvDocsReport, env_docs_for};
 
@@ -54,24 +49,6 @@ where
     output
 }
 
-/// Renders schema-derived environment variable documentation as machine-readable JSON.
-#[must_use]
-pub fn env_docs_json<T>(options: &EnvDocOptions) -> Value
-where
-    T: JsonSchema + TierMetadata,
-{
-    json_value(&env_docs_for::<T>(options), Value::Array(Vec::new()))
-}
-
-/// Renders machine-readable environment variable documentation as pretty JSON.
-#[must_use]
-pub fn env_docs_json_pretty<T>(options: &EnvDocOptions) -> String
-where
-    T: JsonSchema + TierMetadata,
-{
-    json_pretty(&env_docs_json::<T>(options), "[]")
-}
-
 /// Renders versioned machine-readable environment variable documentation.
 #[must_use]
 pub fn env_docs_report<T>(options: &EnvDocOptions) -> EnvDocsReport
@@ -82,30 +59,6 @@ where
         format_version: ENV_DOCS_FORMAT_VERSION,
         entries: env_docs_for::<T>(options),
     }
-}
-
-/// Renders versioned environment variable documentation as JSON.
-#[must_use]
-pub fn env_docs_report_json<T>(options: &EnvDocOptions) -> Value
-where
-    T: JsonSchema + TierMetadata,
-{
-    json_value(
-        &env_docs_report::<T>(options),
-        Value::Object(Default::default()),
-    )
-}
-
-/// Renders versioned environment variable documentation as pretty JSON.
-#[must_use]
-pub fn env_docs_report_json_pretty<T>(options: &EnvDocOptions) -> String
-where
-    T: JsonSchema + TierMetadata,
-{
-    json_pretty(
-        &env_docs_report_json::<T>(options),
-        "{\"error\":\"failed to render env docs report\"}",
-    )
 }
 
 fn bool_cell(value: bool) -> &'static str {

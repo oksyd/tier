@@ -15,7 +15,7 @@ impl<T> ConfigLoader<T> {
         F: Fn(&mut Value) -> Result<(), E> + Send + Sync + 'static,
         E: Display,
     {
-        self.normalizers.push(NamedNormalizer {
+        self.options.normalizers.push(NamedNormalizer {
             name: name.into(),
             run: Box::new(move |config| normalizer(config).map_err(|error| error.to_string())),
         });
@@ -28,7 +28,7 @@ impl<T> ConfigLoader<T> {
     where
         F: Fn(&T) -> Result<(), ValidationErrors> + Send + Sync + 'static,
     {
-        self.validators.push(NamedValidator {
+        self.options.validators.push(NamedValidator {
             name: name.into(),
             run: Box::new(validator),
         });

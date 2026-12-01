@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
-    ConfigMetadata, EffectiveSourcePolicy, EffectiveValidation, FieldMetadata, MetadataMatchScore,
-    ValidationCheckSpec,
+    ConfigMetadata, EffectiveSourcePolicy, FieldMetadata, MetadataMatchScore, ValidationCheckSpec,
 };
 use crate::metadata::paths::{
     metadata_match_score, render_metadata_path, try_normalize_metadata_path,
@@ -11,16 +10,25 @@ use crate::metadata::paths::{
 use crate::path::path_segments;
 
 impl ConfigMetadata {
+    pub(crate) fn into_parts(self) -> (Vec<FieldMetadata>, Vec<ValidationCheckSpec>) {
+        (self.fields, self.check_specs)
+    }
+
     /// Returns all merged field metadata entries.
     #[must_use]
     pub fn fields(&self) -> &[FieldMetadata] {
         &self.fields
     }
 
-    /// Returns all normalized cross-field validation checks.
-    #[must_use]
-    pub fn checks(&self) -> &[super::super::ValidationCheck] {
-        &self.checks
+    /// Iterates over normalized cross-field validation checks.
+    ///
+    /// Checks are rendered lazily from the stored path specifications, preserving
+    /// explicit array syntax without keeping a second copy of every check.
+    pub fn checks(
+        &self,
+    ) -> impl ExactSizeIterator<Item = super::super::ValidationCheck> + DoubleEndedIterator + Clone + '_
+    {
+        self.check_specs.iter().map(ValidationCheckSpec::to_public)
     }
 
     pub(crate) fn check_specs(&self) -> &[ValidationCheckSpec] {
@@ -120,41 +128,6 @@ impl ConfigMetadata {
         has_policy.then_some(policy)
     }
 
-    #[cfg(feature = "schema")]
-    pub(crate) fn effective_source_policy_for_path_with_intent(
-        &self,
-        path: &str,
-        explicit_array_segments: &BTreeSet<usize>,
-    ) -> Option<EffectiveSourcePolicy> {
-        let mut policy = EffectiveSourcePolicy::default();
-        let mut has_policy = false;
-
-        for field in self.matching_fields_for_path_with_intent(path, explicit_array_segments) {
-            if field.allowed_sources.is_some() || field.denied_sources.is_some() {
-                has_policy = true;
-                policy.apply_field(field);
-            }
-        }
-
-        has_policy.then_some(policy)
-    }
-
-    pub(crate) fn effective_validations_for(&self, path: &str) -> Vec<EffectiveValidation> {
-        let Some(field) = self.effective_field_for(path) else {
-            return Vec::new();
-        };
-
-        field
-            .validations
-            .iter()
-            .cloned()
-            .map(|rule| EffectiveValidation {
-                field: field.clone(),
-                rule,
-            })
-            .collect()
-    }
-
     pub(crate) fn effective_field_for(&self, path: &str) -> Option<FieldMetadata> {
         let mut matches = self.matching_fields_for_path(path).into_iter();
         let mut effective = matches.next()?.clone();
@@ -180,12 +153,11 @@ impl ConfigMetadata {
         Some(effective)
     }
 
-    /// Returns metadata entries keyed by normalized path.
+    /// Returns borrowed metadata entries keyed by normalized path.
     #[must_use]
-    pub fn fields_by_path(&self) -> BTreeMap<String, FieldMetadata> {
+    pub fn fields_by_path(&self) -> BTreeMap<String, &FieldMetadata> {
         self.fields
             .iter()
-            .cloned()
             .map(|field| {
                 (
                     render_metadata_path(&field.path, &field.path_explicit_array_segments),

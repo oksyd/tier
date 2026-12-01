@@ -4,26 +4,28 @@ use std::ffi::OsString;
 use serde_json::Value;
 
 use crate::path::{concrete_paths_overlap, get_value_at_path};
-use crate::{ConfigError, ConfigMetadata, EnvDecoder, EnvironmentVariableComponent};
+use crate::{ConfigError, ConfigMetadata, EnvironmentVariableComponent};
 
-mod context;
 mod insert;
 
-use super::binding::EnvBinding;
+use super::EnvBinding;
 use super::name::path_for_env_var;
-use super::state::EnvLayerState;
 use super::target::{
     canonicalize_runtime_env_target_path, validate_binding_names,
     validate_binding_override_conflicts, validate_binding_paths,
 };
 use super::{EnvInput, EnvSource};
-use crate::loader::{CustomEnvDecoder, Layer};
+use crate::loader::Layer;
+use crate::loader::env_decoder::RegisteredEnvDecoder;
+use crate::loader::layer::OverrideLayer;
 
-use self::context::EnvLayerContext;
 use self::insert::{EnvInsertTarget, insert_env_value};
 
-struct EnvVarConflict {
-    name: String,
+struct EnvLayerContext<'a> {
+    metadata: &'a ConfigMetadata,
+    env_decoders: &'a BTreeMap<String, &'a RegisteredEnvDecoder>,
+    runtime_layers: &'a [Layer],
+    runtime_shape: &'a Value,
 }
 
 struct EnvResolveContext<'a> {
@@ -38,8 +40,7 @@ impl EnvSource {
     pub(in crate::loader) fn into_layer(
         self,
         metadata: &ConfigMetadata,
-        env_decoders: &BTreeMap<String, EnvDecoder>,
-        custom_env_decoders: &BTreeMap<String, CustomEnvDecoder>,
+        env_decoders: &BTreeMap<String, &RegisteredEnvDecoder>,
         runtime_layers: &[Layer],
         runtime_shape: &Value,
     ) -> Result<Option<Layer>, ConfigError> {
@@ -49,10 +50,10 @@ impl EnvSource {
             separator,
             lowercase_segments,
             bindings,
-            binding_conflicts,
+            binding_conflict,
         } = self;
         validate_binding_names(&bindings)?;
-        if let Some(conflict) = binding_conflicts.into_iter().next() {
+        if let Some(conflict) = binding_conflict {
             let path = conflict.second.path.clone();
             return Err(ConfigError::InvalidEnv {
                 name: conflict.name,
@@ -72,10 +73,13 @@ impl EnvSource {
             bindings: &bindings,
             env_overrides: &env_overrides,
         };
-        let (vars, var_conflicts) = resolve_env_input(input, &env_context)?;
-        if let Some(conflict) = var_conflicts.into_iter().next() {
+        let (vars, duplicate_name) = match input {
+            EnvInput::Process => resolve_env_pairs(std::env::vars_os(), true, &env_context),
+            EnvInput::Pairs(pairs) => resolve_env_pairs(pairs, false, &env_context),
+        }?;
+        if let Some(name) = duplicate_name {
             return Err(ConfigError::InvalidEnv {
-                name: conflict.name,
+                name,
                 path: String::new(),
                 message: "environment source contains duplicate variable names".to_owned(),
             });
@@ -83,7 +87,6 @@ impl EnvSource {
         let context = EnvLayerContext {
             metadata,
             env_decoders,
-            custom_env_decoders,
             runtime_layers,
             runtime_shape,
         };
@@ -94,7 +97,7 @@ impl EnvSource {
             runtime_layers,
             runtime_shape,
         )?;
-        let mut state = EnvLayerState::new();
+        let mut state = OverrideLayer::new(crate::loader::SourceKind::Environment, "environment");
         let mut fallback_vars = Vec::new();
 
         for (name, raw_value) in vars {
@@ -109,7 +112,6 @@ impl EnvSource {
                         &raw_value,
                         EnvInsertTarget {
                             path: &binding.path,
-                            external_path: Some(binding.path.clone()),
                             explicit_array_segments: None,
                         },
                         binding.decoder,
@@ -126,7 +128,6 @@ impl EnvSource {
                     &raw_value,
                     EnvInsertTarget {
                         path: &spec.path,
-                        external_path: Some(spec.path.clone()),
                         explicit_array_segments: Some(&spec.explicit_array_segments),
                     },
                     None,
@@ -151,7 +152,6 @@ impl EnvSource {
                 &raw_value,
                 EnvInsertTarget {
                     path: &path,
-                    external_path: Some(path.clone()),
                     explicit_array_segments: None,
                 },
                 None,
@@ -165,14 +165,19 @@ impl EnvSource {
                 &binding.path,
                 metadata,
                 runtime_layers,
-                &state.root,
+                &state.layer.value,
                 runtime_shape,
             )?;
             if normalized.is_empty() {
                 continue;
             }
             reject_conflicting_fallback(&name, &normalized, &claimed_fallback_paths)?;
-            if get_value_at_path(&state.root, &normalized).is_some() {
+            if get_value_at_path(&state.layer.value, &normalized).is_some()
+                && state
+                    .claimed_paths
+                    .keys()
+                    .any(|path| concrete_paths_overlap(path, &normalized))
+            {
                 continue;
             }
             claimed_fallback_paths.insert(normalized.clone(), name.clone());
@@ -183,7 +188,6 @@ impl EnvSource {
                 &raw_value,
                 EnvInsertTarget {
                     path: &binding.path,
-                    external_path: Some(binding.path.clone()),
                     explicit_array_segments: None,
                 },
                 binding.decoder,
@@ -194,27 +198,17 @@ impl EnvSource {
     }
 }
 
-fn resolve_env_input(
-    input: EnvInput,
-    context: &EnvResolveContext<'_>,
-) -> Result<(BTreeMap<String, String>, Vec<EnvVarConflict>), ConfigError> {
-    match input {
-        EnvInput::Process => resolve_env_pairs(std::env::vars_os(), true, context),
-        EnvInput::Pairs(pairs) => resolve_env_pairs(pairs, false, context),
-    }
-}
-
 fn resolve_env_pairs(
     pairs: impl IntoIterator<Item = (OsString, OsString)>,
     process_input: bool,
     context: &EnvResolveContext<'_>,
-) -> Result<(BTreeMap<String, String>, Vec<EnvVarConflict>), ConfigError> {
+) -> Result<(BTreeMap<String, String>, Option<String>), ConfigError> {
     let filtered = context
         .prefix
         .map(|prefix| crate::env_name::normalize_env_prefix(prefix, context.separator))
         .is_some_and(|prefix| !prefix.is_empty());
     let mut vars = BTreeMap::new();
-    let mut conflicts = Vec::new();
+    let mut duplicate_name = None;
 
     for (raw_name, raw_value) in pairs {
         let name = match raw_name.into_string() {
@@ -237,11 +231,11 @@ fn resolve_env_pairs(
                 component: EnvironmentVariableComponent::Value,
             })?;
         if vars.insert(name.clone(), value).is_some() {
-            conflicts.push(EnvVarConflict { name });
+            duplicate_name.get_or_insert(name);
         }
     }
 
-    Ok((vars, conflicts))
+    Ok((vars, duplicate_name))
 }
 
 fn process_env_name_is_relevant(

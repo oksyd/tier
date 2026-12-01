@@ -13,10 +13,11 @@ pub use self::macro_helpers::{PathPatternItem, normalize_macro_path, pattern_ite
 pub(crate) use self::pattern::{
     canonicalize_path_with_aliases, concrete_paths_overlap, direct_child_array_index, join_path,
     normalize_path, path_child_segments, path_is_at_or_below, path_matches_pattern,
-    path_overlaps_pattern, path_segments, path_starts_with_pattern,
+    path_overlaps_pattern, path_segments, path_starts_with_pattern, rewrite_alias_path,
 };
 pub(crate) use self::value::{
-    collect_diff_paths, collect_paths, get_value_at_path, redact_value, replace_value_at_path,
+    collect_diff_paths, collect_paths, get_value_at_path, redact_value, redact_value_tracking,
+    replace_value_at_path,
 };
 
 /// Builds a compile-time checked dot path from a config type.

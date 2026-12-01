@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::io::ErrorKind;
 
 use crate::ConfigError;
 
@@ -11,45 +11,29 @@ pub(in crate::loader) fn load_file_layer(
     file: FileSource,
     profile: Option<&str>,
 ) -> Result<Option<Layer>, ConfigError> {
-    let resolved_paths = resolve_candidate_paths(&file, profile)?;
-    let Some(path) = first_existing_path(&resolved_paths) else {
-        return missing_file_result(file.required, resolved_paths);
-    };
+    let mut resolved_paths = Vec::new();
+    for candidate in file.candidates {
+        let path = resolve_profile_path(candidate, profile)?;
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(source) if source.kind() == ErrorKind::NotFound => {
+                if file.required {
+                    resolved_paths.push(path);
+                }
+                continue;
+            }
+            Err(source) => return Err(ConfigError::ReadFile { path, source }),
+        };
+        let format = file.format.map_or_else(|| infer_format(&path), Ok)?;
+        let value = parse_file_value(&path, &content, format)?;
+        return Layer::from_value(
+            SourceTrace::new(SourceKind::File, path.display().to_string()),
+            value,
+        )
+        .map(Some);
+    }
 
-    let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::ReadFile {
-        path: path.clone(),
-        source,
-    })?;
-    let format = file.format.map_or_else(|| infer_format(&path), Ok)?;
-    let value = parse_file_value(&path, &content, format)?;
-
-    let layer = Layer::from_value(
-        SourceTrace::new(SourceKind::File, path.display().to_string()),
-        value,
-    )?;
-
-    Ok(Some(layer))
-}
-
-fn resolve_candidate_paths(
-    file: &FileSource,
-    profile: Option<&str>,
-) -> Result<Vec<PathBuf>, ConfigError> {
-    file.candidates
-        .iter()
-        .map(|path| resolve_profile_path(path, profile))
-        .collect()
-}
-
-fn first_existing_path(paths: &[PathBuf]) -> Option<PathBuf> {
-    paths.iter().find(|path| path.exists()).cloned()
-}
-
-fn missing_file_result(
-    required: bool,
-    resolved_paths: Vec<PathBuf>,
-) -> Result<Option<Layer>, ConfigError> {
-    if !required {
+    if !file.required {
         return Ok(None);
     }
 

@@ -12,51 +12,38 @@ pub(super) fn apply_field_metadata(
     options: &EnvDocOptions,
 ) {
     let explicit_array_segments = schema_path_explicit_array_segments(schema, &entry.path);
-    let fields =
-        metadata.matching_fields_for_path_with_intent(&entry.path, &explicit_array_segments);
     entry.env = options.env_name(&entry.path);
-
-    for field in fields {
-        if let Some(env) = &field.env {
-            entry.env = env.clone();
-        }
-        entry.secret |= field.secret;
-        if let Some(doc) = &field.doc {
-            entry.description = Some(doc.clone());
-        }
-        if let Some(example) = &field.example {
-            entry.example = Some(example.clone());
-        }
-        if let Some(deprecated) = &field.deprecated {
-            entry.deprecated = Some(deprecated.clone());
-        }
-        for alias in &field.aliases {
-            if !entry.aliases.contains(alias) {
-                entry.aliases.push(alias.clone());
-            }
-        }
-        entry.has_default |= field.has_default;
-        if field.has_default {
-            entry.required = false;
-        }
-    }
-
     if let Some(effective) =
         metadata.effective_field_for_path_with_intent(&entry.path, &explicit_array_segments)
     {
-        entry.merge = effective.merge;
-        entry.validations = effective.validations.clone();
         let validation_export = effective.validation_export();
+        if let Some(env) = effective.env {
+            entry.env = env;
+        }
+        entry.secret |= effective.secret;
+        entry.description = effective.doc.or(entry.description.take());
+        entry.example = effective.example.or(entry.example.take());
+        entry.deprecated = effective.deprecated.or(entry.deprecated.take());
+        entry.aliases.extend(effective.aliases);
+        entry.aliases.sort();
+        entry.aliases.dedup();
+        entry.has_default |= effective.has_default;
+        entry.required &= !effective.has_default;
+        entry.merge = effective.merge;
         entry.validation_levels = validation_export.levels;
         entry.validation_messages = validation_export.messages;
         entry.validation_tags = validation_export.tags;
-    }
-
-    if let Some(policy) =
-        metadata.effective_source_policy_for_path_with_intent(&entry.path, &explicit_array_segments)
-    {
-        entry.allowed_sources = policy.allowed_sources_vec();
-        entry.denied_sources = policy.denied_sources_vec();
+        entry.validations = effective.validations;
+        entry.allowed_sources = effective
+            .allowed_sources
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        entry.denied_sources = effective
+            .denied_sources
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     }
 
     // Secrets apply to a whole subtree, while other field annotations only

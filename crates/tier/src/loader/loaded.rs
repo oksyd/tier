@@ -2,8 +2,6 @@ use std::fmt::{self, Debug, Formatter};
 
 use serde_json::Value;
 
-#[cfg(feature = "schema")]
-use crate::export::{json_pretty, json_value};
 use crate::report::ConfigReport;
 
 /// Loaded configuration plus its diagnostic report.
@@ -81,32 +79,32 @@ where
     /// Builds a versioned machine-readable export bundle for downstream tools.
     #[must_use]
     pub fn export_bundle(&self, options: &crate::EnvDocOptions) -> crate::ExportBundleReport {
+        let schema = crate::json_schema_for::<T>();
+        let metadata = T::metadata();
+        let entries = crate::docs::env_docs_from_schema(&schema, &metadata, options);
+        let annotated_schema = crate::schema::annotate_json_schema(&schema, &metadata);
+        let example = crate::schema::config_example_from_schema(&annotated_schema);
+        let audit = self.report.audit_report();
+
         crate::ExportBundleReport {
             format_version: crate::EXPORT_BUNDLE_FORMAT_VERSION,
-            doctor: self.report.doctor_report(),
-            audit: self.report.audit_report(),
-            env_docs: crate::env_docs_report::<T>(options),
-            json_schema: crate::json_schema_report::<T>(),
-            annotated_json_schema: crate::annotated_json_schema_report::<T>(),
-            example: crate::config_example_report::<T>(),
+            audit,
+            env_docs: crate::EnvDocsReport {
+                format_version: crate::ENV_DOCS_FORMAT_VERSION,
+                entries,
+            },
+            json_schema: crate::JsonSchemaReport {
+                format_version: crate::SCHEMA_EXPORT_FORMAT_VERSION,
+                schema,
+            },
+            annotated_json_schema: crate::JsonSchemaReport {
+                format_version: crate::SCHEMA_EXPORT_FORMAT_VERSION,
+                schema: annotated_schema,
+            },
+            example: crate::ConfigExampleReport {
+                format_version: crate::SCHEMA_EXPORT_FORMAT_VERSION,
+                example,
+            },
         }
-    }
-
-    /// Renders the versioned export bundle as JSON.
-    #[must_use]
-    pub fn export_bundle_json(&self, options: &crate::EnvDocOptions) -> Value {
-        json_value(
-            &self.export_bundle(options),
-            Value::Object(Default::default()),
-        )
-    }
-
-    /// Renders the versioned export bundle as pretty JSON.
-    #[must_use]
-    pub fn export_bundle_json_pretty(&self, options: &crate::EnvDocOptions) -> String {
-        json_pretty(
-            &self.export_bundle_json(options),
-            "{\"error\":\"failed to render export bundle\"}",
-        )
     }
 }

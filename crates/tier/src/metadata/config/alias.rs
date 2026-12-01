@@ -7,7 +7,7 @@ use crate::metadata::paths::{
     alias_mapping_is_lossless, alias_overlap_sample_path, alias_patterns_are_ambiguous,
     render_metadata_path, validate_metadata_path,
 };
-use crate::path::{normalize_path, path_segments};
+use crate::path::{normalize_path, path_segments, rewrite_alias_path};
 
 use super::super::{AliasOverrideSpec, ConfigMetadata, FieldMetadata};
 
@@ -35,53 +35,7 @@ impl ConfigMetadata {
     }
 
     pub(crate) fn alias_override_specs(&self) -> Result<Vec<AliasOverrideSpec>, ConfigError> {
-        let mut aliases = BTreeMap::<String, String>::new();
-        let mut specs = Vec::new();
-        let canonical_paths = self
-            .fields
-            .iter()
-            .map(|field| field.path.clone())
-            .collect::<BTreeSet<_>>();
-
-        for field in &self.fields {
-            validate_metadata_path(&field.path)?;
-            for alias in &field.aliases {
-                validate_metadata_path(alias)?;
-                validate_alias(field, alias, &canonical_paths)?;
-                if let Some(first_path) = aliases.get(alias)
-                    && first_path != &field.path
-                {
-                    return Err(ConfigError::MetadataConflict {
-                        kind: "alias",
-                        name: alias.clone(),
-                        first_path: first_path.clone(),
-                        second_path: field.path.clone(),
-                    });
-                }
-                if let Some((other_alias, sample_path)) =
-                    ambiguous_alias_overlap(&aliases, alias, &field.path)
-                {
-                    return Err(ConfigError::MetadataInvalid {
-                        path: alias.clone(),
-                        message: format!(
-                            "alias `{alias}` overlaps ambiguously with `{other_alias}` for concrete path `{sample_path}`"
-                        ),
-                    });
-                }
-                aliases.insert(alias.clone(), field.path.clone());
-                specs.push(AliasOverrideSpec {
-                    alias: alias.clone(),
-                    alias_explicit_array_segments: field
-                        .alias_explicit_array_segments
-                        .get(alias)
-                        .cloned()
-                        .unwrap_or_default(),
-                    canonical: field.path.clone(),
-                    canonical_explicit_array_segments: field.path_explicit_array_segments.clone(),
-                });
-            }
-        }
-        Ok(specs)
+        alias_override_specs(self.fields.iter())
     }
 
     pub(crate) fn canonicalize_alias_path_with_array_segments(
@@ -110,20 +64,57 @@ impl ConfigMetadata {
             shape,
         ))
     }
+}
 
-    pub(crate) fn canonicalize_path_with_alias_specs_and_array_segments(
-        path: &str,
-        explicit_array_segments: &BTreeSet<usize>,
-        specs: &[AliasOverrideSpec],
-        shape: Option<&Value>,
-    ) -> (String, BTreeSet<usize>) {
-        canonicalize_path_with_alias_specs_and_array_segments(
-            path,
-            explicit_array_segments,
-            specs,
-            shape,
-        )
+pub(super) fn alias_override_specs<'a>(
+    fields: impl Iterator<Item = &'a FieldMetadata> + Clone,
+) -> Result<Vec<AliasOverrideSpec>, ConfigError> {
+    let mut aliases = BTreeMap::<&str, &str>::new();
+    let mut specs = Vec::new();
+    let canonical_paths = fields
+        .clone()
+        .map(|field| field.path.as_str())
+        .collect::<BTreeSet<_>>();
+
+    for field in fields {
+        validate_metadata_path(&field.path)?;
+        for alias in &field.aliases {
+            validate_metadata_path(alias)?;
+            validate_alias(field, alias, &canonical_paths)?;
+            if let Some(first_path) = aliases.get(alias.as_str())
+                && *first_path != field.path
+            {
+                return Err(ConfigError::MetadataConflict {
+                    kind: "alias",
+                    name: alias.clone(),
+                    first_path: (*first_path).to_owned(),
+                    second_path: field.path.clone(),
+                });
+            }
+            if let Some((other_alias, sample_path)) =
+                ambiguous_alias_overlap(&aliases, alias, &field.path)
+            {
+                return Err(ConfigError::MetadataInvalid {
+                    path: alias.clone(),
+                    message: format!(
+                        "alias `{alias}` overlaps ambiguously with `{other_alias}` for concrete path `{sample_path}`"
+                    ),
+                });
+            }
+            aliases.insert(alias, &field.path);
+            specs.push(AliasOverrideSpec {
+                alias: alias.clone(),
+                alias_explicit_array_segments: field
+                    .alias_explicit_array_segments
+                    .get(alias)
+                    .cloned()
+                    .unwrap_or_default(),
+                canonical: field.path.clone(),
+                canonical_explicit_array_segments: field.path_explicit_array_segments.clone(),
+            });
+        }
     }
+    Ok(specs)
 }
 
 pub(crate) fn canonicalize_path_with_alias_specs_and_array_segments(
@@ -137,28 +128,8 @@ pub(crate) fn canonicalize_path_with_alias_specs_and_array_segments(
         return (normalized, explicit_array_segments.clone());
     }
 
-    let Some(rewrite) = best_alias_spec_rewrite(&normalized, explicit_array_segments, specs, shape)
-    else {
-        return (normalized, explicit_array_segments.clone());
-    };
-    (rewrite.path, rewrite.array_segments)
-}
-
-struct AliasSpecRewrite {
-    alias_len: usize,
-    specificity: usize,
-    path: String,
-    array_segments: BTreeSet<usize>,
-}
-
-fn best_alias_spec_rewrite(
-    normalized: &str,
-    explicit_array_segments: &BTreeSet<usize>,
-    specs: &[AliasOverrideSpec],
-    shape: Option<&Value>,
-) -> Option<AliasSpecRewrite> {
-    let concrete_segments = path_segments(normalized);
-    let mut best = None::<AliasSpecRewrite>;
+    let concrete_segments = path_segments(&normalized);
+    let mut best = None;
 
     for spec in specs {
         let alias_segments = path_segments(&spec.alias);
@@ -176,32 +147,27 @@ fn best_alias_spec_rewrite(
             .iter()
             .filter(|segment| **segment != "*")
             .count();
-        let rewrite = AliasSpecRewrite {
-            alias_len: alias_segments.len(),
-            specificity,
-            path: rewrite_alias_spec_path(&concrete_segments, &alias_segments, &spec.canonical),
-            array_segments: rewrite_alias_spec_array_segments(
-                explicit_array_segments,
-                alias_segments.len(),
-                path_segments(&spec.canonical).len(),
-                &spec.canonical_explicit_array_segments,
-            ),
-        };
-
-        match &mut best {
-            Some(best)
-                if rewrite.alias_len > best.alias_len
-                    || (rewrite.alias_len == best.alias_len
-                        && rewrite.specificity > best.specificity) =>
-            {
-                *best = rewrite;
-            }
-            None => best = Some(rewrite),
-            _ => {}
+        let rank = (alias_segments.len(), specificity);
+        if best
+            .as_ref()
+            .is_none_or(|(best_rank, _, _)| rank > *best_rank)
+        {
+            best = Some((rank, spec, alias_segments));
         }
     }
 
-    best
+    let Some((_, spec, alias_segments)) = best else {
+        return (normalized, explicit_array_segments.clone());
+    };
+    (
+        rewrite_alias_path(&concrete_segments, &alias_segments, &spec.canonical),
+        rewrite_alias_spec_array_segments(
+            explicit_array_segments,
+            alias_segments.len(),
+            path_segments(&spec.canonical).len(),
+            &spec.canonical_explicit_array_segments,
+        ),
+    )
 }
 
 fn alias_spec_matches(
@@ -268,31 +234,6 @@ fn shape_confirms_canonical_array_segment(
     current.is_array()
 }
 
-fn rewrite_alias_spec_path(
-    concrete_segments: &[&str],
-    alias_segments: &[&str],
-    canonical: &str,
-) -> String {
-    let canonical_segments = path_segments(canonical);
-    let mut rewritten = canonical_segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            if *segment == "*" && alias_segments.get(index) == Some(&"*") {
-                concrete_segments[index].to_owned()
-            } else {
-                (*segment).to_owned()
-            }
-        })
-        .collect::<Vec<_>>();
-    rewritten.extend(
-        concrete_segments[alias_segments.len()..]
-            .iter()
-            .map(|segment| (*segment).to_owned()),
-    );
-    normalize_path(&rewritten.join("."))
-}
-
 fn rewrite_alias_spec_array_segments(
     explicit_array_segments: &BTreeSet<usize>,
     alias_len: usize,
@@ -312,7 +253,7 @@ fn rewrite_alias_spec_array_segments(
 fn validate_alias(
     field: &FieldMetadata,
     alias: &str,
-    canonical_paths: &BTreeSet<String>,
+    canonical_paths: &BTreeSet<&str>,
 ) -> Result<(), ConfigError> {
     if alias.is_empty() {
         return Err(ConfigError::MetadataInvalid {
@@ -346,17 +287,13 @@ fn validate_alias(
     Ok(())
 }
 
-fn ambiguous_alias_overlap(
-    aliases: &BTreeMap<String, String>,
+fn ambiguous_alias_overlap<'a>(
+    aliases: &BTreeMap<&'a str, &str>,
     alias: &str,
     canonical: &str,
-) -> Option<(String, String)> {
+) -> Option<(&'a str, String)> {
     aliases.iter().find_map(|(other_alias, other_canonical)| {
-        alias_patterns_are_ambiguous(alias, canonical, other_alias, other_canonical).then(|| {
-            (
-                other_alias.clone(),
-                alias_overlap_sample_path(alias, other_alias),
-            )
-        })
+        alias_patterns_are_ambiguous(alias, canonical, other_alias, other_canonical)
+            .then(|| (*other_alias, alias_overlap_sample_path(alias, other_alias)))
     })
 }

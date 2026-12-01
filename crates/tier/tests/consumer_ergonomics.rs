@@ -7,6 +7,29 @@ struct Config {
     port: u16,
 }
 
+#[cfg(feature = "derive")]
+#[test]
+fn metadata_and_checked_paths_support_allocator_backed_collections() {
+    use std::alloc::System;
+    use tier::{Secret, TierConfig, TierMetadata};
+
+    #[derive(TierConfig)]
+    struct Entry {
+        token: Secret<String>,
+    }
+
+    type Entries = Box<Vec<Box<Entry, System>, System>, System>;
+
+    #[derive(TierConfig)]
+    struct Settings {
+        entries: Entries,
+    }
+
+    let path = tier::path_pattern!(Settings.entries.*.token);
+    assert_eq!(path, "entries.*.token");
+    assert_eq!(Settings::metadata().secret_paths(), [path]);
+}
+
 #[test]
 fn argument_terminator_keeps_application_arguments_out_of_configuration() {
     let loaded = ConfigLoader::new(Config { port: 3000 })
@@ -49,19 +72,23 @@ fn config_file_arguments_preserve_non_unicode_paths() {
         .path()
         .join(OsString::from_vec(b"config-\xff.toml".to_vec()));
     std::fs::write(&path, "port = 4000").unwrap();
-    let loaded = ConfigLoader::new(Config { port: 3000 })
-        .args(ArgsSource::from_os_args([
-            OsString::from("app"),
-            OsString::from("--config"),
-            path.into_os_string(),
-        ]))
-        .load()
-        .unwrap();
-    assert_eq!(loaded.port, 4000);
+    let mut joined = OsString::from("--config=");
+    joined.push(&path);
+    for argv in [
+        vec!["app".into(), "--config".into(), path.into_os_string()],
+        vec!["app".into(), joined],
+    ] {
+        let loaded = ConfigLoader::new(Config { port: 3000 })
+            .args(ArgsSource::from_os_args(argv))
+            .load()
+            .unwrap();
+        assert_eq!(loaded.port, 4000);
+    }
 }
 
 #[cfg(feature = "clap")]
 mod cli {
+    #[cfg(any(feature = "schema", all(unix, feature = "toml")))]
     use super::*;
     use clap::Parser;
     #[derive(Parser)]

@@ -70,13 +70,12 @@ fn alias_matches_value(value: &Value, alias: &str) -> bool {
 }
 
 pub(in crate::loader) fn canonicalize_metadata_against_layers(
-    metadata: &ConfigMetadata,
+    metadata: ConfigMetadata,
     layers: &[Layer],
 ) -> Result<ConfigMetadata, ConfigError> {
-    let fields = metadata
-        .fields()
-        .iter()
-        .cloned()
+    let (fields, check_specs) = metadata.into_parts();
+    let fields = fields
+        .into_iter()
         .map(|mut field| {
             field.try_map_paths(|path, explicit_array_segments| {
                 canonicalize_metadata_path_against_layers_with_explicit_arrays(
@@ -93,10 +92,8 @@ pub(in crate::loader) fn canonicalize_metadata_against_layers(
     let mut resolved = ConfigMetadata::new();
     resolved.extend_fields(fields);
     let aliases = resolved.alias_override_specs()?;
-    let checks = metadata
-        .check_specs()
-        .iter()
-        .cloned()
+    let checks = check_specs
+        .into_iter()
         .map(|check| {
             Ok(canonicalize_check_with_alias_specs(
                 canonicalize_check_against_layers(check, layers)?,
@@ -110,13 +107,12 @@ pub(in crate::loader) fn canonicalize_metadata_against_layers(
 }
 
 pub(in crate::loader) fn canonicalize_metadata_against_value(
-    metadata: &ConfigMetadata,
+    metadata: ConfigMetadata,
     value: &Value,
 ) -> Result<ConfigMetadata, ConfigError> {
-    let fields = metadata
-        .fields()
-        .iter()
-        .cloned()
+    let (fields, check_specs) = metadata.into_parts();
+    let fields = fields
+        .into_iter()
         .map(|mut field| {
             field.try_map_paths(|path, explicit_array_segments| {
                 canonicalize_metadata_path_against_value_with_explicit_arrays(
@@ -133,10 +129,8 @@ pub(in crate::loader) fn canonicalize_metadata_against_value(
     let mut resolved = ConfigMetadata::new();
     resolved.extend_fields(fields);
     let aliases = resolved.alias_override_specs()?;
-    let checks = metadata
-        .check_specs()
-        .iter()
-        .cloned()
+    let checks = check_specs
+        .into_iter()
         .map(|check| {
             Ok(canonicalize_check_with_alias_specs(
                 canonicalize_check_against_value(check, value)?,

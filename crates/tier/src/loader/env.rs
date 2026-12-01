@@ -3,14 +3,23 @@ use std::ffi::OsString;
 
 use crate::EnvDecoder;
 
-mod binding;
-mod decoder;
 mod layer;
 mod name;
-mod state;
 mod target;
 
-use self::binding::{EnvBinding, EnvBindingConflict};
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EnvBinding {
+    path: String,
+    decoder: Option<EnvDecoder>,
+    fallback: bool,
+}
+
+#[derive(Debug, Clone)]
+struct EnvBindingConflict {
+    name: String,
+    first: EnvBinding,
+    second: EnvBinding,
+}
 
 #[derive(Debug, Clone)]
 pub(super) enum EnvInput {
@@ -61,7 +70,7 @@ pub struct EnvSource {
     separator: String,
     lowercase_segments: bool,
     bindings: BTreeMap<String, EnvBinding>,
-    binding_conflicts: Vec<EnvBindingConflict>,
+    binding_conflict: Option<EnvBindingConflict>,
 }
 
 impl EnvSource {
@@ -123,7 +132,7 @@ impl EnvSource {
             separator: "__".to_owned(),
             lowercase_segments: true,
             bindings: BTreeMap::new(),
-            binding_conflicts: Vec::new(),
+            binding_conflict: None,
         }
     }
 
@@ -232,8 +241,8 @@ impl EnvSource {
 
     fn insert_binding(&mut self, name: String, binding: EnvBinding) {
         if let Some(existing) = self.bindings.get(&name) {
-            if existing != &binding {
-                self.binding_conflicts.push(EnvBindingConflict {
+            if existing != &binding && self.binding_conflict.is_none() {
+                self.binding_conflict = Some(EnvBindingConflict {
                     name: name.clone(),
                     first: existing.clone(),
                     second: binding,

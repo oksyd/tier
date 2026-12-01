@@ -1,10 +1,7 @@
-use serde_json::Value;
-
-use crate::export::{json_pretty, json_value};
+use crate::export::json_pretty;
 
 use super::{
-    AuditReport, ConfigReport, DoctorReport, REPORT_FORMAT_VERSION, TraceAudit,
-    render::render_doctor,
+    AuditReport, ConfigReport, DoctorReport, REPORT_FORMAT_VERSION, render::render_doctor,
 };
 
 impl ConfigReport {
@@ -12,7 +9,7 @@ impl ConfigReport {
     #[must_use]
     pub fn redacted_pretty_json(&self) -> String {
         json_pretty(
-            &self.redacted_value(),
+            self.redacted_final_value(),
             "{\"error\":\"failed to render report\"}",
         )
     }
@@ -40,22 +37,13 @@ impl ConfigReport {
             .filter_map(|path| {
                 // Trace keys are already canonical historical paths. Re-resolving
                 // them against the final shape can drop or redirect old entries.
-                self.explain_recorded_path(path).map(|explanation| {
-                    (
-                        path.clone(),
-                        TraceAudit {
-                            last_source: explanation.steps.last().map(|step| step.source.clone()),
-                            step_count: explanation.steps.len(),
-                            explanation,
-                        },
-                    )
-                })
+                self.explain_recorded_path(path)
+                    .map(|explanation| (path.clone(), explanation))
             })
             .collect();
 
         AuditReport {
             format_version: REPORT_FORMAT_VERSION,
-            summary: self.summary(),
             doctor: self.doctor_report(),
             traces,
         }
@@ -65,35 +53,5 @@ impl ConfigReport {
     #[must_use]
     pub fn doctor(&self) -> String {
         render_doctor(&self.doctor_report())
-    }
-
-    /// Renders a machine-readable operational summary of the loaded configuration.
-    #[must_use]
-    pub fn doctor_json(&self) -> Value {
-        json_value(&self.doctor_report(), Value::Object(Default::default()))
-    }
-
-    /// Renders the machine-readable doctor output as pretty JSON.
-    #[must_use]
-    pub fn doctor_json_pretty(&self) -> String {
-        json_pretty(
-            &self.doctor_json(),
-            "{\"error\":\"failed to render doctor report\"}",
-        )
-    }
-
-    /// Renders a machine-readable audit payload including path traces.
-    #[must_use]
-    pub fn audit_json(&self) -> Value {
-        json_value(&self.audit_report(), Value::Object(Default::default()))
-    }
-
-    /// Renders the machine-readable audit output as pretty JSON.
-    #[must_use]
-    pub fn audit_json_pretty(&self) -> String {
-        json_pretty(
-            &self.audit_json(),
-            "{\"error\":\"failed to render audit report\"}",
-        )
     }
 }

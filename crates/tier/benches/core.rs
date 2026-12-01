@@ -166,7 +166,8 @@ fn bench_report_diagnostics(c: &mut Criterion) {
 
     c.bench_function("config/report/doctor_and_explain", |b| {
         b.iter(|| {
-            let doctor = loaded.report().doctor_json();
+            let doctor = serde_json::to_value(loaded.report().doctor_report())
+                .expect("doctor report serializes");
             let explanation = loaded
                 .report()
                 .explain("db.password")

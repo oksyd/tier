@@ -534,13 +534,13 @@ fn typed_patches_reject_explicit_brackets_after_known_object_shapes() {
 
 #[cfg(feature = "clap")]
 #[test]
-fn typed_clap_overrides_preserve_array_shape_from_prior_typed_clap_layers() {
+fn typed_args_patch_preserve_array_shape_from_prior_typed_clap_layers() {
     let loaded = ConfigLoader::new(DeferredArrayShapeConfig::default())
-        .clap_overrides(&DeferredArrayShapePatch {
+        .args_patch(&DeferredArrayShapePatch {
             users: Patch::set(serde_json::json!([{ "token": "seed-token" }])),
         })
         .expect("shape-defining typed clap overrides are valid")
-        .clap_overrides(&DeferredArrayItemPatch {
+        .args_patch(&DeferredArrayItemPatch {
             token: Some("patched-token".to_owned()),
         })
         .expect("follow-up typed clap overrides are valid")
@@ -560,14 +560,14 @@ fn typed_clap_overrides_preserve_array_shape_from_prior_typed_clap_layers() {
 
 #[cfg(all(feature = "clap", feature = "toml"))]
 #[test]
-fn typed_clap_overrides_preserve_array_shape_from_prior_file_layers() {
+fn typed_args_patch_preserve_array_shape_from_prior_file_layers() {
     let dir = tempdir().expect("temporary directory");
     let path = dir.path().join("app.toml");
     fs::write(&path, "users = [{ token = \"seed-token\" }]\n").expect("write config file");
 
     let loaded = ConfigLoader::new(DeferredArrayShapeConfig::default())
         .with_file(FileSource::new(&path))
-        .clap_overrides(&DeferredArrayItemPatch {
+        .args_patch(&DeferredArrayItemPatch {
             token: Some("patched-token".to_owned()),
         })
         .expect("typed clap overrides are valid")
@@ -582,13 +582,13 @@ fn typed_clap_overrides_preserve_array_shape_from_prior_file_layers() {
 
 #[cfg(feature = "clap")]
 #[test]
-fn typed_clap_overrides_preserve_array_shape_from_prior_env_layers() {
+fn typed_args_patch_preserve_array_shape_from_prior_env_layers() {
     let loaded = ConfigLoader::new(DeferredArrayShapeConfig::default())
         .env(
             tier::EnvSource::from_pairs([("APP__USERS", r#"[{"token":"seed-token"}]"#)])
                 .prefix("APP"),
         )
-        .clap_overrides(&DeferredArrayItemPatch {
+        .args_patch(&DeferredArrayItemPatch {
             token: Some("patched-token".to_owned()),
         })
         .expect("typed clap overrides are valid")
@@ -820,7 +820,7 @@ mod clap_bridge {
         let cli = AppCli::parse_from(["app", "--port", "8123", "--db-token", "from-cli"]);
 
         let loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides(&cli)
+            .args_patch(&cli)
             .expect("typed clap overrides are valid")
             .load()
             .expect("config loads");
@@ -837,12 +837,12 @@ mod clap_bridge {
                 .expect("latest step")
                 .source
                 .to_string()
-                .contains("typed-clap")
+                .contains("typed-args")
         );
     }
 
     #[test]
-    fn typed_clap_overrides_win_over_env_sources() {
+    fn typed_args_patch_win_over_env_sources() {
         let cli = AppCli::parse_from(["app", "--port", "8123", "--db-token", "from-cli"]);
 
         let loaded = ConfigLoader::new(PatchConfig::default())
@@ -853,7 +853,7 @@ mod clap_bridge {
                 ])
                 .prefix("APP"),
             )
-            .clap_overrides(&cli)
+            .args_patch(&cli)
             .expect("typed clap overrides are valid")
             .load()
             .expect("config loads");
@@ -865,11 +865,11 @@ mod clap_bridge {
             .explain("server.port")
             .expect("server.port explanation");
         let port_step = explanation.steps.last().expect("latest step");
-        assert!(port_step.source.to_string().contains("typed-clap"));
+        assert!(port_step.source.to_string().contains("typed-args"));
     }
 
     #[test]
-    fn typed_clap_overrides_win_over_raw_args_sources() {
+    fn typed_args_patch_win_over_raw_args_sources() {
         let cli = AppCli::parse_from(["app", "--port", "8123", "--db-token", "from-cli"]);
 
         let loaded = ConfigLoader::new(PatchConfig::default())
@@ -880,7 +880,7 @@ mod clap_bridge {
                 "--set",
                 "db.token=from-args",
             ]))
-            .clap_overrides(&cli)
+            .args_patch(&cli)
             .expect("typed clap overrides are valid")
             .load()
             .expect("config loads");
@@ -892,13 +892,13 @@ mod clap_bridge {
             .explain("server.port")
             .expect("server.port explanation");
         let port_step = explanation.steps.last().expect("latest step");
-        assert!(port_step.source.to_string().contains("typed-clap"));
+        assert!(port_step.source.to_string().contains("typed-args"));
     }
 
     #[test]
     fn typed_patch_enums_support_tuple_and_named_variants() {
         let serve_loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides(&CommandPatch::Serve(ServerCli { port: Some(8124) }))
+            .args_patch(&CommandPatch::Serve(ServerCli { port: Some(8124) }))
             .expect("tuple variant patch is valid")
             .load()
             .expect("config loads");
@@ -906,7 +906,7 @@ mod clap_bridge {
         assert_eq!(serve_loaded.server.port, 8124);
 
         let rotated_loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides(&CommandPatch::RotateCredentials {
+            .args_patch(&CommandPatch::RotateCredentials {
                 token: Some("rotated".to_owned()),
             })
             .expect("named variant patch is valid")
@@ -916,7 +916,7 @@ mod clap_bridge {
         assert_eq!(rotated_loaded.db.token.as_deref(), Some("rotated"));
 
         let inspect_loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides(&CommandPatch::Inspect)
+            .args_patch(&CommandPatch::Inspect)
             .expect("unit variant patch is valid")
             .load()
             .expect("config loads");
@@ -944,7 +944,7 @@ mod clap_bridge {
         .expect("CLI parses");
 
         let loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides(&cli)
+            .args_patch(&cli)
             .expect("typed clap overrides are valid")
             .load()
             .expect("config loads");
@@ -956,7 +956,7 @@ mod clap_bridge {
     }
 
     #[test]
-    fn typed_clap_projection_helper_supports_cli_first_models() {
+    fn cli_first_models_pass_their_config_patch_directly() {
         let cli = FullCli::try_parse_from([
             "app",
             "--port",
@@ -971,7 +971,7 @@ mod clap_bridge {
         .expect("CLI parses");
 
         let loaded = ConfigLoader::new(PatchConfig::default())
-            .clap_overrides_from(&cli, |cli| &cli.config)
+            .args_patch(&cli.config)
             .expect("projected typed clap overrides are valid")
             .load()
             .expect("config loads");
@@ -995,4 +995,32 @@ mod clap_bridge {
         assert!(rendered.contains("Configuration validation failed:"));
         assert!(rendered.contains("- db.token: must not be empty"));
     }
+}
+
+#[test]
+fn named_enum_patch_keeps_its_prefix_across_flattened_fields() {
+    #[derive(TierPatch)]
+    enum Command {
+        #[tier(path = "server")]
+        Serve {
+            #[serde(flatten)]
+            options: ServerPatch,
+            #[tier(skip)]
+            host_path: String,
+            #[tier(path_expr = host_path)]
+            __tier_builder: String,
+        },
+    }
+    let patch = Command::Serve {
+        options: ServerPatch { port: Some(4321) },
+        host_path: "host".into(),
+        __tier_builder: "local".into(),
+    };
+    let loaded = ConfigLoader::new(PatchConfig::default())
+        .patch("cmd", &patch)
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(loaded.server.port, 4321);
+    assert_eq!(loaded.server.host, "local");
 }

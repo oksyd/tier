@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tempfile::{NamedTempFile, tempdir};
-use tier::{ConfigLoader, PollingWatcher, ReloadEvent, ReloadHandle};
+use tier::{ConfigLoader, ConfigWatcher, ReloadEvent, ReloadHandle};
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Config {
@@ -30,7 +30,7 @@ fn write_config(path: &Path, content: &str, modified_seconds: u64) {
 fn watch(
     config_path: &Path,
     watched_path: &Path,
-) -> (ReloadHandle<Config>, PollingWatcher, Receiver<ReloadEvent>) {
+) -> (ReloadHandle<Config>, ConfigWatcher, Receiver<ReloadEvent>) {
     let config_path = config_path.to_path_buf();
     let handle = ReloadHandle::new(move || {
         ConfigLoader::new(Config {

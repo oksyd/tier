@@ -5,10 +5,7 @@ use serde_json::Value;
 use crate::ConfigMetadata;
 use crate::path::path_segments;
 
-use super::comments::{
-    render_toml_array_table_item_comments, render_toml_comments,
-    render_toml_inline_array_item_comments,
-};
+use super::comments::{render_toml_comments, render_toml_inline_array_item_comments};
 use super::path::{
     join_metadata_path, resolve_toml_array_item_metadata_path,
     resolve_toml_object_child_metadata_path,
@@ -59,7 +56,7 @@ fn render_toml_root_value(
 }
 
 fn render_toml_root_comments(metadata: &ConfigMetadata, output: &mut String) {
-    if metadata.checks().is_empty() {
+    if metadata.check_specs().is_empty() {
         return;
     }
 
@@ -94,17 +91,16 @@ fn render_toml_table(
 
         let metadata_child_path =
             resolve_toml_object_child_metadata_path(metadata_path, key, metadata);
-        let metadata_child_explicit_array_segments = explicit_array_segments.clone();
         render_toml_comments(
             &metadata_child_path,
-            &metadata_child_explicit_array_segments,
+            explicit_array_segments,
             metadata,
             output,
         );
         if matches!(value, Value::Array(_)) {
             render_toml_inline_array_item_comments(
                 &metadata_child_path,
-                &metadata_child_explicit_array_segments,
+                explicit_array_segments,
                 metadata,
                 output,
             );
@@ -120,13 +116,12 @@ fn render_toml_table(
         let display_child_path = join_metadata_path(display_path, key);
         let metadata_child_path =
             resolve_toml_object_child_metadata_path(metadata_path, key, metadata);
-        let metadata_child_explicit_array_segments = explicit_array_segments.clone();
         match value {
             Value::Object(child) => {
                 start_toml_section(output);
                 render_toml_comments(
                     &metadata_child_path,
-                    &metadata_child_explicit_array_segments,
+                    explicit_array_segments,
                     metadata,
                     output,
                 );
@@ -136,7 +131,7 @@ fn render_toml_table(
                 render_toml_table(
                     &display_child_path,
                     &metadata_child_path,
-                    &metadata_child_explicit_array_segments,
+                    explicit_array_segments,
                     child,
                     metadata,
                     output,
@@ -153,19 +148,19 @@ fn render_toml_table(
                         metadata,
                     );
                     let item_explicit_array_segments = array_item_explicit_array_segments(
-                        &metadata_child_explicit_array_segments,
+                        explicit_array_segments,
                         &item_metadata_path,
                     );
                     start_toml_section(output);
                     if item_index == 0 {
                         render_toml_comments(
                             &metadata_child_path,
-                            &metadata_child_explicit_array_segments,
+                            explicit_array_segments,
                             metadata,
                             output,
                         );
                     }
-                    render_toml_array_table_item_comments(
+                    render_toml_comments(
                         &item_metadata_path,
                         &item_explicit_array_segments,
                         metadata,

@@ -8,10 +8,20 @@ use super::{join_path, path_starts_with_pattern};
 use crate::value::values_equal;
 
 pub(crate) fn redact_value(value: &Value, path: &str, secret_paths: &BTreeSet<String>) -> Value {
+    redact_value_tracking(value, path, secret_paths, &mut false)
+}
+
+pub(crate) fn redact_value_tracking(
+    value: &Value,
+    path: &str,
+    secret_paths: &BTreeSet<String>,
+    redacted: &mut bool,
+) -> Value {
     if secret_paths
         .iter()
         .any(|secret| path_starts_with_pattern(path, secret))
     {
+        *redacted = true;
         return Value::String("***redacted***".to_owned());
     }
 
@@ -20,7 +30,10 @@ pub(crate) fn redact_value(value: &Value, path: &str, secret_paths: &BTreeSet<St
             map.iter()
                 .map(|(key, value)| {
                     let next = join_path(path, key);
-                    (key.clone(), redact_value(value, &next, secret_paths))
+                    (
+                        key.clone(),
+                        redact_value_tracking(value, &next, secret_paths, redacted),
+                    )
                 })
                 .collect(),
         ),
@@ -30,7 +43,7 @@ pub(crate) fn redact_value(value: &Value, path: &str, secret_paths: &BTreeSet<St
                 .enumerate()
                 .map(|(index, value)| {
                     let next = join_path(path, &index.to_string());
-                    redact_value(value, &next, secret_paths)
+                    redact_value_tracking(value, &next, secret_paths, redacted)
                 })
                 .collect(),
         ),

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ConfigMetadata;
 use crate::error::ConfigError;
-use crate::metadata::AliasOverrideSpec;
+use crate::metadata::{AliasOverrideSpec, canonicalize_path_with_alias_specs_and_array_segments};
 use crate::path::normalize_path;
 use serde_json::Value;
 
@@ -18,8 +18,8 @@ pub(super) use self::metadata::{
     canonicalize_metadata_against_layers, canonicalize_metadata_against_value,
 };
 pub(super) use self::runtime::{
-    canonicalize_runtime_path, canonicalize_secret_paths_against_layers,
-    canonicalize_secret_paths_against_value,
+    canonicalize_runtime_path, canonicalize_secret_path_against_value,
+    canonicalize_secret_paths_against_layers,
     try_canonicalize_runtime_path_across_layers_with_explicit_arrays,
     try_canonicalize_runtime_path_with_explicit_arrays,
 };
@@ -45,7 +45,7 @@ pub(super) fn canonicalize_layer_paths(
     let value = canonicalize_value_paths_with_alias_specs(
         &raw_value,
         &alias_specs,
-        Some(shape),
+        shape,
         &direct_array_paths,
     )?;
 
@@ -101,7 +101,7 @@ fn canonicalize_layer_bookkeeping_path(
     let runtime =
         try_canonicalize_runtime_path_with_explicit_arrays(value, path, &explicit_array_segments)
             .unwrap_or_else(|_| normalize_path(path));
-    let (path, _) = ConfigMetadata::canonicalize_path_with_alias_specs_and_array_segments(
+    let (path, _) = canonicalize_path_with_alias_specs_and_array_segments(
         &runtime,
         &explicit_array_segments,
         alias_specs,
@@ -110,7 +110,7 @@ fn canonicalize_layer_bookkeeping_path(
     path
 }
 
-fn runtime_array_segments_for_path(value: &Value, path: &str) -> BTreeSet<usize> {
+pub(super) fn runtime_array_segments_for_path(value: &Value, path: &str) -> BTreeSet<usize> {
     let mut current = value;
     let mut array_segments = BTreeSet::new();
     for (index, segment) in path

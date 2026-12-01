@@ -2,11 +2,122 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
-use tier::{ConfigLoader, ReloadEvent, ReloadHandle};
+use tier::{ConfigLoader, ConfigWatcher, ReloadEvent, ReloadHandle};
+
+fn shutdown_waits_for_reload(start: impl Fn(&ReloadHandle<Value>, &Path) -> ConfigWatcher) {
+    for explicit_stop in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        fs::write(&path, "first").unwrap();
+        let loader_path = path.clone();
+        let initial = AtomicBool::new(true);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let handle = ReloadHandle::new(move || {
+            if !initial.swap(false, Ordering::SeqCst) {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("release the pending reload");
+            }
+            ConfigLoader::new(json!({"content": fs::read_to_string(&loader_path).unwrap()})).load()
+        })
+        .unwrap();
+        let watcher = start(&handle, &path);
+        fs::write(&path, "second").unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("watcher starts reloading");
+
+        let (stopping_tx, stopping_rx) = mpsc::channel();
+        let (stopped_tx, stopped_rx) = mpsc::channel();
+        let shutdown = std::thread::spawn(move || {
+            stopping_tx.send(()).unwrap();
+            if explicit_stop {
+                watcher.stop();
+            } else {
+                drop(watcher);
+            }
+            stopped_tx.send(()).unwrap();
+        });
+        stopping_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            stopped_rx.recv_timeout(Duration::from_millis(30)),
+            Err(RecvTimeoutError::Timeout),
+            "shutdown must wait for the pending reload"
+        );
+        release_tx.send(()).unwrap();
+        stopped_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        shutdown.join().unwrap();
+        assert_eq!(handle.config()["content"], "second");
+    }
+}
+
+#[test]
+fn a_reload_callback_can_stop_its_own_watcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    fs::write(&path, "first").unwrap();
+    let (tx, rx) = mpsc::channel::<ConfigWatcher>();
+    let rx = Mutex::new(rx);
+    let handle = ReloadHandle::new(move || {
+        let watcher = rx.lock().unwrap().try_recv().ok();
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        ConfigLoader::new(json!({})).load()
+    })
+    .unwrap();
+    let events = handle.subscribe();
+    let watcher = handle.start_polling_with_options(
+        [&path],
+        Duration::from_millis(1),
+        tier::ReloadOptions {
+            emit_unchanged: true,
+            ..Default::default()
+        },
+    );
+    tx.send(watcher).unwrap();
+    fs::write(path, "second").unwrap();
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(3)),
+        Ok(ReloadEvent::Applied(_))
+    ));
+}
+
+#[test]
+fn polling_stop_and_drop_wait_for_pending_reloads() {
+    shutdown_waits_for_reload(|handle, path| {
+        handle.start_polling([path], Duration::from_millis(1))
+    });
+}
+
+#[cfg(feature = "watch")]
+#[test]
+fn native_stop_and_drop_wait_for_pending_reloads() {
+    shutdown_waits_for_reload(|handle, path| handle.start_native([path], Duration::ZERO).unwrap());
+}
+
+#[cfg(feature = "watch")]
+#[test]
+fn native_rejects_overflowing_debounce_durations() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config");
+    let (handle, _) = handle(&path);
+    assert!(matches!(
+        handle.start_native([path], Duration::MAX),
+        Err(tier::ConfigError::Watch { message }) if message.contains("debounce duration")
+    ));
+}
 
 fn handle(path: &Path) -> (ReloadHandle<Value>, Receiver<ReloadEvent>) {
     let path = path.to_path_buf();

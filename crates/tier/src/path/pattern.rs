@@ -15,58 +15,50 @@ pub(crate) fn join_path(parent: &str, child: &str) -> String {
 }
 
 pub(crate) fn path_matches_pattern(path: &str, pattern: &str) -> bool {
-    let actual_segments = path_segments(path);
-    let pattern_segments = path_segments(pattern);
-    actual_segments.len() == pattern_segments.len()
-        && actual_segments
-            .iter()
-            .zip(pattern_segments.iter())
-            .all(|(actual, expected)| *expected == "*" || actual == expected)
+    let mut actual = segment_iter(path);
+    let matched = segment_iter(pattern).all(|expected| {
+        actual
+            .next()
+            .is_some_and(|actual| expected == "*" || actual == expected)
+    });
+    matched && actual.next().is_none()
 }
 
 pub(crate) fn path_starts_with_pattern(path: &str, pattern: &str) -> bool {
-    let actual_segments = path_segments(path);
-    let pattern_segments = path_segments(pattern);
-    actual_segments.len() >= pattern_segments.len()
-        && actual_segments
-            .iter()
-            .zip(pattern_segments.iter())
-            .all(|(actual, expected)| *expected == "*" || actual == expected)
+    let mut actual = segment_iter(path);
+    segment_iter(pattern).all(|expected| {
+        actual
+            .next()
+            .is_some_and(|actual| expected == "*" || actual == expected)
+    })
 }
 
 pub(crate) fn path_overlaps_pattern(path: &str, pattern: &str) -> bool {
-    let actual_segments = path_segments(path);
-    let pattern_segments = path_segments(pattern);
-    let shared = actual_segments.len().min(pattern_segments.len());
-    actual_segments
-        .iter()
-        .take(shared)
-        .zip(pattern_segments.iter().take(shared))
-        .all(|(actual, expected)| *expected == "*" || *actual == "*" || actual == expected)
+    segment_iter(path)
+        .zip(segment_iter(pattern))
+        .all(|(actual, expected)| expected == "*" || actual == "*" || actual == expected)
 }
 
 pub(crate) fn path_is_at_or_below(path: &str, parent: &str) -> bool {
     path_child_segments(path, parent).is_some()
 }
 
-pub(crate) fn path_child_segments<'a>(path: &'a str, parent: &str) -> Option<Vec<&'a str>> {
-    let child_segments = path_segments(path);
-    let parent_segments = path_segments(parent);
-    if child_segments.len() < parent_segments.len()
-        || !child_segments
-            .iter()
-            .zip(parent_segments.iter())
-            .all(|(actual, expected)| actual == expected)
-    {
-        return None;
+pub(crate) fn path_child_segments<'a>(
+    path: &'a str,
+    parent: &str,
+) -> Option<impl Iterator<Item = &'a str> + Clone> {
+    let mut children = segment_iter(path);
+    for expected in segment_iter(parent) {
+        if children.next() != Some(expected) {
+            return None;
+        }
     }
-
-    Some(child_segments[parent_segments.len()..].to_vec())
+    Some(children)
 }
 
 pub(crate) fn direct_child_array_index(container_path: &str, entry_path: &str) -> Option<usize> {
     path_child_segments(entry_path, container_path)?
-        .first()
+        .next()
         .and_then(|segment| parse_array_index_segment(segment).ok())
 }
 
@@ -83,21 +75,8 @@ pub(crate) fn canonicalize_path_with_aliases(
         return normalized;
     }
 
-    best_alias_rewrite(&normalized, aliases).map_or(normalized, |rewrite| rewrite.path)
-}
-
-struct AliasRewrite {
-    alias_len: usize,
-    specificity: usize,
-    path: String,
-}
-
-fn best_alias_rewrite(
-    normalized: &str,
-    aliases: &BTreeMap<String, String>,
-) -> Option<AliasRewrite> {
     let path_segments = normalized.split('.').collect::<Vec<_>>();
-    let mut best = None::<AliasRewrite>;
+    let mut best = None;
 
     for (alias, canonical) in aliases {
         let alias_segments = alias.split('.').collect::<Vec<_>>();
@@ -117,63 +96,99 @@ fn best_alias_rewrite(
             .iter()
             .filter(|segment| **segment != "*")
             .count();
-        let rewrite = AliasRewrite {
-            alias_len: alias_segments.len(),
-            specificity,
-            path: rewrite_alias_path(&path_segments, &alias_segments, canonical),
-        };
-
-        match &mut best {
-            Some(best)
-                if rewrite.alias_len > best.alias_len
-                    || (rewrite.alias_len == best.alias_len
-                        && rewrite.specificity > best.specificity) =>
-            {
-                *best = rewrite;
-            }
-            None => best = Some(rewrite),
-            _ => {}
+        let rank = (alias_segments.len(), specificity);
+        if best
+            .as_ref()
+            .is_none_or(|(best_rank, _, _)| rank > *best_rank)
+        {
+            best = Some((rank, canonical, alias_segments));
         }
     }
 
-    best
+    match best {
+        Some((_, canonical, alias_segments)) => {
+            rewrite_alias_path(&path_segments, &alias_segments, canonical)
+        }
+        None => normalized,
+    }
 }
 
-fn rewrite_alias_path(path_segments: &[&str], alias_segments: &[&str], canonical: &str) -> String {
-    let canonical_segments = canonical
+pub(crate) fn rewrite_alias_path(
+    path_segments: &[&str],
+    alias_segments: &[&str],
+    canonical: &str,
+) -> String {
+    let segments = canonical
         .split('.')
         .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let mut rewritten = canonical_segments
-        .iter()
         .enumerate()
         .map(|(index, segment)| {
-            if *segment == "*" && alias_segments.get(index) == Some(&"*") {
-                path_segments[index].to_owned()
+            if segment == "*" && alias_segments.get(index) == Some(&"*") {
+                path_segments[index]
             } else {
-                (*segment).to_owned()
+                segment
             }
         })
-        .collect::<Vec<_>>();
-    rewritten.extend(
-        path_segments[alias_segments.len()..]
-            .iter()
-            .map(|segment| (*segment).to_owned()),
-    );
-    normalize_path(&rewritten.join("."))
+        .chain(path_segments[alias_segments.len()..].iter().copied());
+    let mut rewritten = String::new();
+    for (index, segment) in segments.enumerate() {
+        if index > 0 {
+            rewritten.push('.');
+        }
+        rewritten.push_str(segment);
+    }
+    rewritten.truncate(rewritten.trim_end_matches('.').len());
+    let leading_dots = rewritten.len() - rewritten.trim_start_matches('.').len();
+    rewritten.drain(..leading_dots);
+    rewritten
 }
 
 pub(crate) fn path_segments(path: &str) -> Vec<&str> {
-    path.split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect()
+    segment_iter(path).collect()
+}
+
+fn segment_iter(path: &str) -> impl Iterator<Item = &str> + Clone {
+    path.split('.').filter(|segment| !segment.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         concrete_paths_overlap, direct_child_array_index, path_child_segments, path_is_at_or_below,
+        path_matches_pattern, path_overlaps_pattern, path_starts_with_pattern,
     };
+
+    #[test]
+    fn wildcard_matching_distinguishes_exact_paths_prefixes_and_overlaps() {
+        for (path, pattern, exact, prefix, overlap) in [
+            ("", "", true, true, true),
+            ("db.token", "db.*", true, true, true),
+            ("db", "db.*", false, false, true),
+            ("db.token.value", "db.*", false, true, true),
+            ("db", "", false, true, true),
+            ("", "db", false, false, true),
+            ("db.*", "db.token", false, false, true),
+            ("db.token", "database.*", false, false, false),
+            (".db..token.", "db.token", true, true, true),
+            ("lookup.00.token", "lookup.0.*", false, false, false),
+        ] {
+            assert_eq!(
+                path_matches_pattern(path, pattern),
+                exact,
+                "{path} / {pattern}"
+            );
+            assert_eq!(
+                path_starts_with_pattern(path, pattern),
+                prefix,
+                "{path} / {pattern}"
+            );
+            assert_eq!(
+                path_overlaps_pattern(path, pattern),
+                overlap,
+                "{path} / {pattern}"
+            );
+        }
+    }
 
     #[test]
     fn concrete_path_prefix_checks_are_segment_aware() {
@@ -196,15 +211,19 @@ mod tests {
     #[test]
     fn child_path_segments_return_descendant_tail() {
         assert_eq!(
-            path_child_segments("users.0.name", "users"),
+            path_child_segments("users.0.name", "users")
+                .map(|segments| segments.collect::<Vec<_>>()),
             Some(vec!["0", "name"])
         );
         assert_eq!(
-            path_child_segments("users.0.name", ""),
+            path_child_segments("users.0.name", "").map(|segments| segments.collect::<Vec<_>>()),
             Some(vec!["users", "0", "name"])
         );
-        assert_eq!(path_child_segments("users", "users"), Some(Vec::new()));
-        assert_eq!(path_child_segments("users_profile.0", "users"), None);
+        assert_eq!(
+            path_child_segments("users", "users").map(|segments| segments.collect::<Vec<_>>()),
+            Some(Vec::new())
+        );
+        assert!(path_child_segments("users_profile.0", "users").is_none());
     }
 
     #[test]

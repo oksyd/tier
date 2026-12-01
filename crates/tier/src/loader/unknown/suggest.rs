@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::UnknownField;
@@ -76,91 +77,79 @@ fn best_sibling_path_suggestion(
         .rsplit_once('.')
         .map_or(("", normalized), |(parent, leaf)| (parent, leaf));
 
-    let mut best: Option<(usize, String)> = None;
+    let mut best = None;
     for (candidate, canonical) in suggestion_paths {
         let display_candidate = materialize_pattern_for_path(candidate, normalized);
-        let display_canonical = materialize_pattern_for_path(canonical, normalized);
         let (candidate_parent, candidate_leaf) = display_candidate
             .rsplit_once('.')
-            .map_or(("", display_candidate.as_str()), |(parent, leaf)| {
+            .map_or(("", display_candidate.as_ref()), |(parent, leaf)| {
                 (parent, leaf)
             });
         if candidate_parent != parent {
             continue;
         }
 
-        record_better_suggestion(
-            &mut best,
-            levenshtein(leaf, candidate_leaf),
-            display_canonical,
-        );
+        record_better_suggestion(&mut best, levenshtein(leaf, candidate_leaf), canonical);
     }
 
-    best.and_then(|(distance, suggestion)| (distance <= 3).then_some(suggestion))
+    best.and_then(|(distance, canonical)| {
+        (distance <= 3).then(|| materialize_pattern_for_path(canonical, normalized).into_owned())
+    })
 }
 
 fn best_global_path_suggestion(
     normalized: &str,
     suggestion_paths: &BTreeMap<String, String>,
 ) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
+    let mut best = None;
     for (candidate, canonical) in suggestion_paths {
         let display_candidate = materialize_pattern_for_path(candidate, normalized);
-        let display_canonical = materialize_pattern_for_path(canonical, normalized);
         record_better_suggestion(
             &mut best,
             levenshtein(normalized, &display_candidate),
-            display_canonical,
+            canonical,
         );
     }
 
-    best.and_then(|(distance, suggestion)| {
-        let max_len = normalized.len().max(suggestion.len());
-        (distance <= (max_len / 3).max(2)).then_some(suggestion)
+    best.and_then(|(distance, canonical)| {
+        let suggestion = materialize_pattern_for_path(canonical, normalized);
+        let max_len = normalized.chars().count().max(suggestion.chars().count());
+        (distance <= (max_len / 3).max(2)).then(|| suggestion.into_owned())
     })
 }
 
-fn record_better_suggestion(
-    best: &mut Option<(usize, String)>,
+fn record_better_suggestion<'a>(
+    best: &mut Option<(usize, &'a str)>,
     distance: usize,
-    candidate: String,
+    candidate: &'a str,
 ) {
-    match best {
-        Some((best_distance, best_candidate)) if distance < *best_distance => {
-            *best_distance = distance;
-            *best_candidate = candidate;
-        }
-        None => *best = Some((distance, candidate)),
-        _ => {}
+    if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+        *best = Some((distance, candidate));
     }
 }
 
-fn materialize_pattern_for_path(pattern: &str, actual_path: &str) -> String {
-    let pattern_segments = pattern
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let actual_segments = actual_path
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-
-    pattern_segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            if *segment == "*" {
-                actual_segments
-                    .get(index)
-                    .copied()
-                    .unwrap_or("<item>")
-                    .to_owned()
-            } else {
-                (*segment).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+fn materialize_pattern_for_path<'a>(pattern: &'a str, actual_path: &str) -> Cow<'a, str> {
+    if !pattern.contains('*')
+        && !pattern.starts_with('.')
+        && !pattern.ends_with('.')
+        && !pattern.contains("..")
+    {
+        return Cow::Borrowed(pattern);
+    }
+    let mut actual_segments = actual_path.split('.').filter(|segment| !segment.is_empty());
+    let mut rendered = String::new();
+    for segment in pattern.split('.').filter(|segment| !segment.is_empty()) {
+        let actual = actual_segments.next();
+        if !rendered.is_empty() {
+            rendered.push('.');
+        }
+        rendered.push_str(if segment == "*" {
+            actual.unwrap_or("<item>")
+        } else {
+            segment
+        });
+    }
+    Cow::Owned(rendered)
 }
 
 fn levenshtein(left: &str, right: &str) -> usize {
@@ -186,8 +175,45 @@ fn levenshtein(left: &str, right: &str) -> usize {
                 .min(previous[right_index + 1] + 1)
                 .min(previous[right_index] + cost);
         }
-        previous.clone_from_slice(&current);
+        std::mem::swap(&mut previous, &mut current);
     }
 
     previous[right_chars.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{best_path_suggestion, materialize_pattern_for_path};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn unrelated_unicode_paths_do_not_receive_global_suggestions() {
+        let candidates = BTreeMap::from([("乙乙.乙乙".to_owned(), "乙乙.乙乙".to_owned())]);
+        assert_eq!(best_path_suggestion("甲甲.甲甲", &candidates), None);
+        let candidates = BTreeMap::from([("服务.端口".to_owned(), "服务.端口".to_owned())]);
+        assert_eq!(
+            best_path_suggestion("服务.端囗", &candidates).as_deref(),
+            Some("服务.端口"),
+        );
+    }
+
+    #[test]
+    fn suggestions_materialize_wildcards_in_the_selected_canonical_path() {
+        let candidates = BTreeMap::from([(
+            "services.*.port".to_owned(),
+            "services.*.listen_port".to_owned(),
+        )]);
+        assert_eq!(
+            best_path_suggestion("services.edge.prt", &candidates).as_deref(),
+            Some("services.edge.listen_port"),
+        );
+        assert_eq!(
+            materialize_pattern_for_path(".services..*..port.", ".services..edge..prt."),
+            "services.edge.port",
+        );
+        assert_eq!(
+            materialize_pattern_for_path("services.*", "services"),
+            "services.<item>"
+        );
+    }
 }

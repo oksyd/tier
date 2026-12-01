@@ -316,7 +316,7 @@ fn validate_value_expr(expr: &Expr, span: proc_macro2::Span) -> syn::Result<()> 
 }
 
 pub(crate) fn unraw(ident: &syn::Ident) -> String {
-    ident.to_string().trim_start_matches("r#").to_owned()
+    ident.to_string().trim_prefix("r#").to_owned()
 }
 
 pub(crate) fn consume_unused_meta(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {

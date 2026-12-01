@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::ConfigError;
-use crate::path::{
-    checked_array_len_for_index, is_array_index_segment, join_path, normalize_path,
-    path_is_at_or_below,
-};
+use crate::path::{checked_array_len_for_index, join_path, normalize_path, path_is_at_or_below};
 
-pub(super) use crate::path::direct_child_array_index;
+use crate::path::direct_child_array_index;
+pub(crate) use crate::path::{
+    normalize_external_path as try_normalize_external_path,
+    normalize_external_path_with_explicit_arrays as try_normalize_external_path_with_explicit_arrays,
+};
 
 pub(super) fn ensure_path_safe_keys(value: &Value, current_path: &str) -> Result<(), ConfigError> {
     match value {
@@ -63,27 +64,17 @@ pub(super) fn invalid_concrete_path_segment(path: &str) -> Option<(&str, String)
         .find_map(|segment| invalid_path_key_message(segment).map(|message| (segment, message)))
 }
 
-pub(crate) fn indexed_array_container_paths(segments: &[&str]) -> BTreeSet<String> {
-    let mut paths = BTreeSet::new();
-    for index in 0..segments.len() {
-        if is_array_index_segment(segments[index]) && index > 0 {
-            paths.insert(segments[..index].join("."));
-        }
-    }
-    paths
-}
-
 pub(crate) fn record_indexed_array_state(
     current_array_lengths: &mut BTreeMap<String, usize>,
     indexed_array_base_lengths: &mut BTreeMap<String, usize>,
     path: &str,
-    segments: &[&str],
+    container_paths: &BTreeSet<String>,
 ) {
-    for container_path in indexed_array_container_paths(segments) {
-        let Some(index) = direct_child_array_index(&container_path, path) else {
+    for container_path in container_paths {
+        let Some(index) = direct_child_array_index(container_path, path) else {
             continue;
         };
-        let Some(current_length) = current_array_lengths.get_mut(&container_path) else {
+        let Some(current_length) = current_array_lengths.get_mut(container_path) else {
             continue;
         };
 
@@ -134,16 +125,6 @@ fn collect_array_lengths(value: &Value, path: &str, lengths: &mut BTreeMap<Strin
 
 pub(crate) fn normalize_external_path(path: &str) -> String {
     try_normalize_external_path(path).unwrap_or_else(|_| normalize_path(path))
-}
-
-pub(crate) fn try_normalize_external_path(path: &str) -> Result<String, String> {
-    crate::path::normalize_external_path(path)
-}
-
-pub(crate) fn try_normalize_external_path_with_explicit_arrays(
-    path: &str,
-) -> Result<(String, BTreeSet<usize>), String> {
-    crate::path::normalize_external_path_with_explicit_arrays(path)
 }
 
 #[cfg(test)]

@@ -23,16 +23,13 @@ pub(super) fn expand_struct_metadata(
             &format_ident!("metadata"),
             None,
         ),
-        Fields::Unnamed(fields) => {
-            expand_newtype_struct_metadata(fields, &format_ident!("metadata"))
-        }
+        Fields::Unnamed(fields) => expand_newtype_struct_metadata(fields),
         Fields::Unit => Ok(Vec::new()),
     }
 }
 
 fn expand_newtype_struct_metadata(
     fields: FieldsUnnamed,
-    accumulator: &proc_macro2::Ident,
 ) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let field = single_unnamed_field(
         fields,
@@ -47,6 +44,6 @@ fn expand_newtype_struct_metadata(
 
     let metadata_ty = metadata_target_type(&field.ty);
     Ok(vec![quote::quote! {
-        #accumulator.extend(<#metadata_ty as ::tier::TierMetadata>::metadata());
+        metadata.extend(<#metadata_ty as ::tier::TierMetadata>::metadata());
     }])
 }

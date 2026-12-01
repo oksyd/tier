@@ -1,7 +1,9 @@
 use crate::TierMetadata;
 use schemars::JsonSchema;
 
-use super::example::config_example_for;
+use super::json::json_schema_for;
+use crate::schema::annotations::annotate_json_schema;
+use crate::schema::example::config_example_from_schema;
 use crate::schema::toml::render_example_toml;
 
 /// Renders the generated example configuration as commented TOML.
@@ -37,7 +39,8 @@ pub fn config_example_toml<T>() -> String
 where
     T: JsonSchema + TierMetadata,
 {
-    let example = config_example_for::<T>();
     let metadata = T::metadata();
+    let schema = annotate_json_schema(&json_schema_for::<T>(), &metadata);
+    let example = config_example_from_schema(&schema);
     render_example_toml(&example, &metadata)
 }

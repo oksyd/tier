@@ -7,7 +7,6 @@ description = "Derive macros for tier Rust configuration metadata"
 license = "Apache-2.0"
 readme = "README.md"
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/tier-derive"
 keywords = ["config", "derive", "serde", "macro", "tier"]
 include = [

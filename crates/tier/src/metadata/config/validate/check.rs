@@ -1,21 +1,21 @@
 use crate::ConfigError;
-use crate::metadata::ValidationCheck;
+use crate::metadata::ValidationCheckSpec;
 use crate::metadata::paths::validate_check_path;
 
-pub(super) fn validate_check(check: &ValidationCheck) -> Result<(), ConfigError> {
+pub(super) fn validate_check(check: &ValidationCheckSpec) -> Result<(), ConfigError> {
     match check {
-        ValidationCheck::AtLeastOneOf { paths }
-        | ValidationCheck::ExactlyOneOf { paths }
-        | ValidationCheck::MutuallyExclusive { paths } => {
+        ValidationCheckSpec::AtLeastOneOf { paths }
+        | ValidationCheckSpec::ExactlyOneOf { paths }
+        | ValidationCheckSpec::MutuallyExclusive { paths } => {
             for path in paths {
-                validate_check_path(path)?;
+                validate_check_path(&path.path)?;
             }
         }
-        ValidationCheck::RequiredWith { path, requires }
-        | ValidationCheck::RequiredIf { path, requires, .. } => {
-            validate_check_path(path)?;
+        ValidationCheckSpec::RequiredWith { path, requires }
+        | ValidationCheckSpec::RequiredIf { path, requires, .. } => {
+            validate_check_path(&path.path)?;
             for required in requires {
-                validate_check_path(required)?;
+                validate_check_path(&required.path)?;
             }
         }
     }

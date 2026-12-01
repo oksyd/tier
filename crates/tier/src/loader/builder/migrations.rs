@@ -8,7 +8,7 @@ impl<T> ConfigLoader<T> {
     /// after merging sources and before normalization and deserialization.
     #[must_use]
     pub fn config_version(mut self, path: impl Into<String>, current_version: u32) -> Self {
-        self.config_version = Some((path.into(), current_version));
+        self.options.config_version = Some((path.into(), current_version));
         self
     }
 
@@ -18,7 +18,7 @@ impl<T> ConfigLoader<T> {
     /// preserving registration order for rules introduced in the same version.
     #[must_use]
     pub fn migration(mut self, migration: ConfigMigration) -> Self {
-        self.migrations.push(migration);
+        self.options.migrations.push(migration);
         self
     }
 }

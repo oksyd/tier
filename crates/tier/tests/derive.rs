@@ -868,7 +868,7 @@ fn derive_metadata_collects_cross_field_validation_checks() {
     let metadata = DerivedCrossValidationConfig::metadata();
 
     assert_eq!(
-        metadata.checks(),
+        metadata.checks().collect::<Vec<_>>().as_slice(),
         &[
             ValidationCheck::AtLeastOneOf {
                 paths: vec!["port".to_owned(), "unix_socket".to_owned()],
@@ -887,7 +887,7 @@ fn derive_metadata_supports_checked_path_container_validations() {
     let metadata = DerivedExprCrossValidationConfig::metadata();
 
     assert_eq!(
-        metadata.checks(),
+        metadata.checks().collect::<Vec<_>>().as_slice(),
         &[
             ValidationCheck::AtLeastOneOf {
                 paths: vec!["port".to_owned(), "unix_socket".to_owned()],

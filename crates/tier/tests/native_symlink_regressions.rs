@@ -3,12 +3,12 @@
 
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink, path::Path, sync::mpsc::Receiver, time::Duration};
-use tier::{ConfigLoader, NativeWatcher, ReloadEvent, ReloadHandle};
+use tier::{ConfigLoader, ConfigWatcher, ReloadEvent, ReloadHandle};
 
 fn watch(
     read: &Path,
     watched: &Path,
-) -> (ReloadHandle<Value>, NativeWatcher, Receiver<ReloadEvent>) {
+) -> (ReloadHandle<Value>, ConfigWatcher, Receiver<ReloadEvent>) {
     let read = read.to_path_buf();
     let handle = ReloadHandle::new(move || {
         ConfigLoader::new(json!({"content":fs::read_to_string(&read).ok()})).load()

@@ -5,8 +5,8 @@ use serde_json::Value;
 use crate::error::ConfigError;
 use crate::path::{get_value_at_path, join_path};
 
-use super::path::direct_child_array_index;
 use super::{Layer, SourceKind, SourceTrace};
+use crate::path::direct_child_array_index;
 
 pub(super) fn validate_indexed_array_paths(base: &Value, layer: &Layer) -> Result<(), ConfigError> {
     for path in &layer.indexed_array_paths {
@@ -21,25 +21,17 @@ pub(super) fn validate_indexed_array_paths(base: &Value, layer: &Layer) -> Resul
             }
         };
 
-        let mut explicit_indices = layer
+        let explicit_indices = layer
             .entries
             .keys()
             .filter_map(|entry_path| direct_child_array_index(path, entry_path))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        if explicit_indices.is_empty() {
-            continue;
-        }
-        explicit_indices.retain(|index| *index >= base_len);
-        if explicit_indices.is_empty() {
-            continue;
-        }
+            .filter(|index| *index >= base_len)
+            .collect::<BTreeSet<_>>();
 
-        for (offset, index) in explicit_indices.iter().enumerate() {
+        for (offset, index) in explicit_indices.into_iter().enumerate() {
             let expected = base_len + offset;
-            if *index != expected {
-                return Err(sparse_indexed_array_error(layer, path, *index, expected));
+            if index != expected {
+                return Err(sparse_indexed_array_error(layer, path, index, expected));
             }
         }
     }

@@ -5,17 +5,15 @@ use crate::metadata::paths::{render_metadata_path, validate_metadata_path};
 use crate::path::render_path_with_explicit_array_segments;
 
 use super::super::{ConfigMetadata, EnvDecoder, EnvOverrideSpec};
+use super::alias::{alias_override_specs, canonicalize_path_with_alias_specs_and_array_segments};
 
 impl ConfigMetadata {
     pub(crate) fn canonicalize_env_decoder_paths(&mut self) -> Result<(), ConfigError> {
-        let alias_source_fields = self
-            .fields
-            .iter()
-            .filter(|field| !field.is_env_decoder_only())
-            .cloned()
-            .collect::<Vec<_>>();
-        let alias_specs =
-            ConfigMetadata::from_fields(alias_source_fields).alias_override_specs()?;
+        let alias_specs = alias_override_specs(
+            self.fields
+                .iter()
+                .filter(|field| !field.is_env_decoder_only()),
+        )?;
 
         let mut seen = BTreeMap::<String, (String, BTreeSet<usize>, EnvDecoder)>::new();
         for field in &mut self.fields {
@@ -25,7 +23,7 @@ impl ConfigMetadata {
 
             let original_path = field.path.clone();
             let (canonical, explicit_array_segments) =
-                ConfigMetadata::canonicalize_path_with_alias_specs_and_array_segments(
+                canonicalize_path_with_alias_specs_and_array_segments(
                     &original_path,
                     &field.path_explicit_array_segments,
                     &alias_specs,
@@ -80,8 +78,9 @@ impl ConfigMetadata {
     pub(crate) fn env_override_specs(
         &self,
     ) -> Result<BTreeMap<String, EnvOverrideSpec>, ConfigError> {
-        let mut envs = BTreeMap::new();
+        let mut envs = BTreeMap::<String, EnvOverrideSpec>::new();
         let mut canonical_targets = BTreeMap::<String, String>::new();
+        let mut alias_specs = None;
         for field in &self.fields {
             let Some(env) = &field.env else {
                 continue;
@@ -107,11 +106,17 @@ impl ConfigMetadata {
                         .to_owned(),
                 });
             }
-            let (canonical, explicit_array_segments) = self
-                .canonicalize_alias_path_with_array_segments(
+            let alias_specs = match &alias_specs {
+                Some(specs) => specs,
+                None => alias_specs.insert(self.alias_override_specs()?),
+            };
+            let (canonical, explicit_array_segments) =
+                canonicalize_path_with_alias_specs_and_array_segments(
                     &field.path,
                     &field.path_explicit_array_segments,
-                )?;
+                    alias_specs,
+                    None,
+                );
             if let Some(first_env) = canonical_targets.insert(canonical.clone(), env.clone())
                 && first_env != *env
             {
@@ -127,17 +132,18 @@ impl ConfigMetadata {
                 path: canonical,
                 explicit_array_segments,
             };
-            if let Some(first) = envs.insert(env.clone(), spec.clone())
+            if let Some(first) = envs.get(env)
                 && (first.path != spec.path
                     || first.explicit_array_segments != spec.explicit_array_segments)
             {
                 return Err(ConfigError::MetadataConflict {
                     kind: "environment variable",
                     name: env.clone(),
-                    first_path: render_env_override_path(&first),
+                    first_path: render_env_override_path(first),
                     second_path: render_env_override_path(&spec),
                 });
             }
+            envs.insert(env.clone(), spec);
         }
         Ok(envs)
     }

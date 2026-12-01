@@ -9,11 +9,11 @@ use super::{AppliedMigration, ConfigReport, ConfigWarning, ResolutionStep};
 
 impl ConfigReport {
     pub(crate) fn new(
-        final_value: Value,
+        final_value: &Value,
         secret_paths: BTreeSet<String>,
         alias_overrides: BTreeMap<String, String>,
     ) -> Self {
-        let redacted_final = redact_value(&final_value, "", &secret_paths);
+        let redacted_final = redact_value(final_value, "", &secret_paths);
         Self {
             redacted_final,
             secret_paths,
@@ -39,9 +39,23 @@ impl ConfigReport {
     }
 
     pub(crate) fn extend_secret_paths(&mut self, paths: impl IntoIterator<Item = String>) {
-        let mut secrets = self.secret_paths.clone();
-        secrets.extend(paths);
-        self.replace_runtime_metadata(secrets, self.alias_overrides.clone());
+        let previous_count = self.secret_paths.len();
+        self.secret_paths.extend(paths);
+        if self.secret_paths.len() == previous_count {
+            return;
+        }
+
+        self.redacted_final = redact_value(&self.redacted_final, "", &self.secret_paths);
+        for (path, steps) in &mut self.traces {
+            let redacted = self
+                .secret_paths
+                .iter()
+                .any(|secret| path_overlaps_pattern(path, secret));
+            for step in steps {
+                step.value = redact_value(&step.value, path, &self.secret_paths);
+                step.redacted |= redacted;
+            }
+        }
     }
 
     pub(crate) fn record_migrated_value(
@@ -67,26 +81,11 @@ impl ConfigReport {
         );
     }
 
-    pub(crate) fn replace_final_value(&mut self, final_value: Value) {
-        self.redacted_final = redact_value(&final_value, "", &self.secret_paths);
+    pub(crate) fn replace_final_value(&mut self, final_value: &Value) {
+        self.redacted_final = redact_value(final_value, "", &self.secret_paths);
     }
 
-    pub(crate) fn replace_runtime_metadata(
-        &mut self,
-        secret_paths: BTreeSet<String>,
-        alias_overrides: BTreeMap<String, String>,
-    ) {
-        self.redacted_final = redact_value(&self.redacted_final, "", &secret_paths);
-        for (path, steps) in &mut self.traces {
-            let redacted = secret_paths
-                .iter()
-                .any(|secret| path_overlaps_pattern(path, secret));
-            for step in steps {
-                step.value = redact_value(&step.value, path, &secret_paths);
-                step.redacted |= redacted;
-            }
-        }
-        self.secret_paths = secret_paths;
+    pub(crate) fn replace_alias_overrides(&mut self, alias_overrides: BTreeMap<String, String>) {
         self.alias_overrides = alias_overrides;
     }
 

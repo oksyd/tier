@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use crate::error::{ConfigError, ValidationFailure, ValidationFailures};
@@ -15,19 +13,12 @@ pub(super) fn validate_loaded_config<T>(
     config: &T,
     normalized_value: &Value,
     metadata: &ConfigMetadata,
-    secret_paths: &BTreeSet<String>,
     report: &mut ConfigReport,
     validators: Vec<NamedValidator<T>>,
 ) -> Result<(), ConfigError> {
     let mut failures = ValidationFailures::new();
-    validate_declared_metadata(
-        normalized_value,
-        metadata,
-        secret_paths,
-        report,
-        &mut failures,
-    );
-    validate_custom_hooks(config, validators, secret_paths, report, &mut failures);
+    validate_declared_metadata(normalized_value, metadata, report, &mut failures);
+    validate_custom_hooks(config, validators, report, &mut failures);
 
     if failures.is_empty() {
         Ok(())
@@ -39,17 +30,16 @@ pub(super) fn validate_loaded_config<T>(
 fn validate_declared_metadata(
     normalized_value: &Value,
     metadata: &ConfigMetadata,
-    secret_paths: &BTreeSet<String>,
     report: &mut ConfigReport,
     failures: &mut ValidationFailures,
 ) {
-    let mut errors = validate_declared_rules(normalized_value, metadata, secret_paths, report);
+    let mut errors = validate_declared_rules(normalized_value, metadata, report);
     errors.extend(validate_declared_checks(
         normalized_value,
         metadata,
-        secret_paths,
+        report.secret_paths(),
     ));
-    enrich_validation_errors(&mut errors, report, secret_paths);
+    enrich_validation_errors(&mut errors, report);
     if !errors.is_empty() {
         failures.push(ValidationFailure::declared(errors));
         return;
@@ -62,7 +52,7 @@ fn validate_declared_metadata(
     {
         report.record_validation("tier::declared.fields".to_owned());
     }
-    if !metadata.checks().is_empty() {
+    if !metadata.check_specs().is_empty() {
         report.record_validation("tier::declared.checks".to_owned());
     }
 }
@@ -70,7 +60,6 @@ fn validate_declared_metadata(
 fn validate_custom_hooks<T>(
     config: &T,
     validators: Vec<NamedValidator<T>>,
-    secret_paths: &BTreeSet<String>,
     report: &mut ConfigReport,
     failures: &mut ValidationFailures,
 ) {
@@ -78,7 +67,7 @@ fn validate_custom_hooks<T>(
         match (validator.run)(config) {
             Ok(()) => report.record_validation(validator.name),
             Err(mut errors) => {
-                enrich_validation_errors(&mut errors, report, secret_paths);
+                enrich_validation_errors(&mut errors, report);
                 failures.push(ValidationFailure::custom(validator.name, errors));
             }
         }

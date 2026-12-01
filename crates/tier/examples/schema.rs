@@ -6,8 +6,8 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tier::{
-    EnvDocOptions, Secret, TierConfig, annotated_json_schema_pretty, config_example_toml,
-    env_docs_report_json_pretty,
+    EnvDocOptions, Secret, TierConfig, annotated_json_schema_for, config_example_toml,
+    env_docs_report,
 };
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, TierConfig)]
@@ -36,11 +36,17 @@ struct DbConfig {
     password: Secret<String>,
 }
 
-fn main() {
-    println!("{}", annotated_json_schema_pretty::<AppConfig>());
+fn main() -> Result<(), serde_json::Error> {
     println!(
         "{}",
-        env_docs_report_json_pretty::<AppConfig>(&EnvDocOptions::prefixed("APP"))
+        serde_json::to_string_pretty(&annotated_json_schema_for::<AppConfig>())?
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&env_docs_report::<AppConfig>(&EnvDocOptions::prefixed(
+            "APP"
+        )))?
     );
     println!("{}", config_example_toml::<AppConfig>());
+    Ok(())
 }

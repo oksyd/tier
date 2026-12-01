@@ -1,3 +1,4 @@
+use std::alloc::Allocator;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::path::PathBuf;
@@ -49,7 +50,7 @@ where
     }
 }
 
-impl<T> TierMetadata for Vec<T>
+impl<T, A: Allocator> TierMetadata for Vec<T, A>
 where
     T: TierMetadata,
 {
@@ -103,7 +104,7 @@ where
     }
 }
 
-impl<T> TierMetadata for Box<T>
+impl<T, A: Allocator> TierMetadata for Box<T, A>
 where
     T: TierMetadata,
 {

@@ -38,12 +38,12 @@ pub(super) struct WatchRegistration {
     pub(super) required: bool,
 }
 
-pub(super) fn prepare_watch_targets(paths: Vec<PathBuf>) -> Result<Vec<WatchTarget>, ConfigError> {
+pub(super) fn prepare_watch_targets(paths: &[PathBuf]) -> Result<Vec<WatchTarget>, ConfigError> {
     let mut targets = Vec::new();
     let mut directories = BTreeSet::new();
     for path in paths {
         expand_watch_path(
-            absolutize_path(&path)?,
+            absolutize_path(path)?,
             &mut targets,
             &mut BTreeSet::new(),
             &mut directories,
@@ -82,9 +82,8 @@ fn expand_watch_path(
                 } else {
                     parent.join(destination)
                 };
-                if let Ok(suffix) = path.strip_prefix(ancestor) {
-                    expand_watch_path(destination.join(suffix), targets, seen, directories)?;
-                }
+                let suffix = path.trim_prefix(ancestor);
+                expand_watch_path(destination.join(suffix), targets, seen, directories)?;
             }
             return Ok(());
         }
@@ -164,10 +163,8 @@ fn normalize_resolved_path(path: PathBuf) -> PathBuf {
     // Expand symlinks before reaching this helper, so resolving `..` preserves
     // filesystem semantics. A missing target still has an existing ancestor.
     for ancestor in path.ancestors() {
-        if let Ok(canonical) = std::fs::canonicalize(ancestor)
-            && let Ok(suffix) = path.strip_prefix(ancestor)
-        {
-            return canonical.join(suffix);
+        if let Ok(canonical) = std::fs::canonicalize(ancestor) {
+            return canonical.join(path.trim_prefix(ancestor));
         }
     }
     path

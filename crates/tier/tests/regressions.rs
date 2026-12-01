@@ -102,8 +102,8 @@ fn appended_secrets_are_redacted_in_every_trace_at_the_destination_index() {
     );
     assert!(!format!("{report:?}").contains("private-credential"));
     assert!(
-        !report
-            .audit_json()
+        !serde_json::to_value(report.audit_report())
+            .unwrap()
             .to_string()
             .contains("private-credential")
     );

@@ -8,27 +8,13 @@ use super::access::{CoercingMapAccess, CoercingSeqAccess};
 use super::model::CoercingDeserializer;
 use super::scalar;
 
-macro_rules! deserialize_integer_from_value {
-    ($method:ident, $visit:ident, $ty:ty) => {
+macro_rules! deserialize_number_from_value {
+    ($method:ident, $visit:ident, $ty:ty, $parse:ident) => {
         fn $method<V>(self, visitor: V) -> Result<V::Value, Self::Error>
         where
             V: Visitor<'de>,
         {
-            scalar::deserialize_integer::<_, $ty, _>(&self, visitor, |visitor, value| {
-                self.record_coerced_value(&value);
-                visitor.$visit(value)
-            })
-        }
-    };
-}
-
-macro_rules! deserialize_float_from_value {
-    ($method:ident, $visit:ident, $ty:ty) => {
-        fn $method<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-        where
-            V: Visitor<'de>,
-        {
-            scalar::deserialize_float::<_, $ty, _>(&self, visitor, |visitor, value| {
+            scalar::$parse::<_, $ty, _>(&self, visitor, |visitor, value| {
                 self.record_coerced_value(&value);
                 visitor.$visit(value)
             })
@@ -64,19 +50,11 @@ where
             Value::Array(values) => visitor.visit_seq(CoercingSeqAccess::new(
                 values.iter().enumerate(),
                 self.path,
-                self.string_coercion_paths,
-                self.known_paths,
-                self.ignored_paths,
-                self.coerced_values,
+                self.context,
             )),
-            Value::Object(map) => visitor.visit_map(CoercingMapAccess::new(
-                map.iter(),
-                self.path,
-                self.string_coercion_paths,
-                self.known_paths,
-                self.ignored_paths,
-                self.coerced_values,
-            )),
+            Value::Object(map) => {
+                visitor.visit_map(CoercingMapAccess::new(map.iter(), self.path, self.context))
+            }
         }
     }
 
@@ -100,18 +78,18 @@ where
         }
     }
 
-    deserialize_integer_from_value!(deserialize_i8, visit_i8, i8);
-    deserialize_integer_from_value!(deserialize_i16, visit_i16, i16);
-    deserialize_integer_from_value!(deserialize_i32, visit_i32, i32);
-    deserialize_integer_from_value!(deserialize_i64, visit_i64, i64);
-    deserialize_integer_from_value!(deserialize_i128, visit_i128, i128);
-    deserialize_integer_from_value!(deserialize_u8, visit_u8, u8);
-    deserialize_integer_from_value!(deserialize_u16, visit_u16, u16);
-    deserialize_integer_from_value!(deserialize_u32, visit_u32, u32);
-    deserialize_integer_from_value!(deserialize_u64, visit_u64, u64);
-    deserialize_integer_from_value!(deserialize_u128, visit_u128, u128);
-    deserialize_float_from_value!(deserialize_f32, visit_f32, f32);
-    deserialize_float_from_value!(deserialize_f64, visit_f64, f64);
+    deserialize_number_from_value!(deserialize_i8, visit_i8, i8, deserialize_integer);
+    deserialize_number_from_value!(deserialize_i16, visit_i16, i16, deserialize_integer);
+    deserialize_number_from_value!(deserialize_i32, visit_i32, i32, deserialize_integer);
+    deserialize_number_from_value!(deserialize_i64, visit_i64, i64, deserialize_integer);
+    deserialize_number_from_value!(deserialize_i128, visit_i128, i128, deserialize_integer);
+    deserialize_number_from_value!(deserialize_u8, visit_u8, u8, deserialize_integer);
+    deserialize_number_from_value!(deserialize_u16, visit_u16, u16, deserialize_integer);
+    deserialize_number_from_value!(deserialize_u32, visit_u32, u32, deserialize_integer);
+    deserialize_number_from_value!(deserialize_u64, visit_u64, u64, deserialize_integer);
+    deserialize_number_from_value!(deserialize_u128, visit_u128, u128, deserialize_integer);
+    deserialize_number_from_value!(deserialize_f32, visit_f32, f32, deserialize_float);
+    deserialize_number_from_value!(deserialize_f64, visit_f64, f64, deserialize_float);
 
     fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
@@ -247,10 +225,7 @@ where
             Value::Array(values) => visitor.visit_seq(CoercingSeqAccess::new(
                 values.iter().enumerate(),
                 self.path,
-                self.string_coercion_paths,
-                self.known_paths,
-                self.ignored_paths,
-                self.coerced_values,
+                self.context,
             )),
             _ => Err(self.invalid_type(&visitor)),
         }
@@ -288,14 +263,9 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::Object(map) => visitor.visit_map(CoercingMapAccess::new(
-                map.iter(),
-                self.path,
-                self.string_coercion_paths,
-                self.known_paths,
-                self.ignored_paths,
-                self.coerced_values,
-            )),
+            Value::Object(map) => {
+                visitor.visit_map(CoercingMapAccess::new(map.iter(), self.path, self.context))
+            }
             _ => Err(self.invalid_type(&visitor)),
         }
     }
@@ -330,16 +300,12 @@ where
                 .inspect(|_| {
                     self.record_coerced_value(value);
                 }),
-            Value::Object(map) => {
-                visitor.visit_enum(MapAccessDeserializer::new(CoercingMapAccess::new(
-                    map.iter(),
-                    self.path,
-                    self.string_coercion_paths,
-                    self.known_paths,
-                    self.ignored_paths,
-                    self.coerced_values,
-                )))
-            }
+            Value::Object(map) if map.len() == 1 => visitor.visit_enum(MapAccessDeserializer::new(
+                CoercingMapAccess::new(map.iter(), self.path, self.context),
+            )),
+            Value::Object(_) => Err(serde::de::Error::custom(
+                "expected an externally tagged enum object with exactly one variant",
+            )),
             _ => Err(self.invalid_type(&visitor)),
         }
     }
@@ -355,6 +321,7 @@ where
     where
         V: Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        self.record_ignored_path(&self.path);
+        visitor.visit_unit()
     }
 }

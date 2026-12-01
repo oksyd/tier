@@ -13,9 +13,8 @@ fn historical_secrets_remain_hidden_when_objects_become_arrays() {
             .unwrap();
         assert!(!format!("{:?}", loaded.report()).contains("private-historical-value"));
         assert!(
-            !loaded
-                .report()
-                .audit_json_pretty()
+            !serde_json::to_string_pretty(&loaded.report().audit_report())
+                .unwrap()
                 .contains("private-historical-value")
         );
     }
@@ -30,9 +29,8 @@ fn secret_array_paths_can_be_introduced_by_later_layers() {
         .unwrap();
     assert!(!format!("{:?}", loaded.report()).contains("private-new-value"));
     assert!(
-        !loaded
-            .report()
-            .audit_json_pretty()
+        !serde_json::to_string_pretty(&loaded.report().audit_report())
+            .unwrap()
             .contains("private-new-value")
     );
 }
@@ -53,9 +51,8 @@ fn normalizers_keep_historical_secrets_when_container_shapes_change() {
         .unwrap();
     assert!(!format!("{:?}", loaded.report()).contains("private-historical-value"));
     assert!(
-        !loaded
-            .report()
-            .audit_json_pretty()
+        !serde_json::to_string_pretty(&loaded.report().audit_report())
+            .unwrap()
             .contains("private-historical-value")
     );
 }

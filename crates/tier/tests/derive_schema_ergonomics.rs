@@ -397,9 +397,8 @@ mod conflicting_aliases {
         .unwrap();
         assert!(matches!(loaded.config(), SecretAlias::A { token } if token == "private-token"));
         assert!(
-            !loaded
-                .report()
-                .audit_json_pretty()
+            !serde_json::to_string_pretty(&loaded.report().audit_report())
+                .unwrap()
                 .contains("private-token")
         );
     }
@@ -467,9 +466,8 @@ mod conflicting_aliases {
         .load()
         .unwrap();
         assert!(
-            !loaded
-                .report()
-                .audit_json_pretty()
+            !serde_json::to_string_pretty(&loaded.report().audit_report())
+                .unwrap()
                 .contains("private-token")
         );
     }

@@ -207,26 +207,18 @@ pub(super) fn apply_config_migrations(
         });
     }
 
-    let mut sorted = migrations.to_vec();
+    let mut sorted = migrations.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|migration| migration.since_version);
     let mut metadata = MigrationMetadata::new(merged, string_coercion_paths, report);
 
-    let mut migration_index = 0;
-    while migration_index < sorted.len() {
-        let since_version = sorted[migration_index].since_version;
-        let group_start = migration_index;
-        while migration_index < sorted.len()
-            && sorted[migration_index].since_version == since_version
-        {
-            migration_index += 1;
-        }
-
+    for group in sorted.chunk_by(|first, second| first.since_version == second.since_version) {
+        let since_version = group[0].since_version;
         if since_version <= working_version || since_version > current_version {
             continue;
         }
 
         let from_version = working_version;
-        for migration in &sorted[group_start..migration_index] {
+        for migration in group {
             apply_config_migration(
                 merged,
                 migration,

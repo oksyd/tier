@@ -1,91 +1,73 @@
-mod event;
 mod target;
 mod worker;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::{Arc, atomic::AtomicBool, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
 
 use crate::ConfigError;
 
-use self::event::WatchMessage;
 use self::target::{collect_watch_registrations, prepare_watch_targets};
-use self::worker::run_native_watch_loop;
-use super::{ReloadHandle, ReloadOptions};
+use self::worker::{NativeEvents, run_native_watch_loop};
+use super::watch::WatcherStop;
+use super::{ConfigWatcher, ReloadHandle, ReloadOptions};
 
-/// Handle for a background native filesystem watcher.
-///
-/// Keep this handle alive while watching. Dropping it stops the watcher and
-/// waits for any reload already in progress.
-#[must_use = "dropping the watcher stops background reloads"]
-pub struct NativeWatcher {
-    stop: Option<Sender<WatchMessage>>,
-    join: Option<JoinHandle<()>>,
+pub(super) enum WatchMessage {
+    Event(notify::Result<notify::Event>),
+    Stop,
 }
 
-impl NativeWatcher {
-    pub(super) fn spawn<T>(
-        handle: ReloadHandle<T>,
-        paths: Vec<PathBuf>,
-        debounce: Duration,
-        options: ReloadOptions,
-    ) -> Result<Self, ConfigError>
-    where
-        T: Send + Sync + 'static,
-    {
-        let targets = prepare_watch_targets(paths.clone())?;
-        if targets.is_empty() {
-            return Err(ConfigError::Watch {
-                message: "at least one path must be watched".to_owned(),
-            });
-        }
-
-        let registrations = collect_watch_registrations(&targets);
-        let (tx, rx) = mpsc::channel();
-        let callback_tx = tx.clone();
-        let mut watcher = notify::recommended_watcher(move |event| {
-            let _ = callback_tx.send(WatchMessage::Event(event));
-        })
-        .map_err(map_watch_error)?;
-
-        for registration in &registrations {
-            registration
-                .register(&mut watcher)
-                .map_err(map_watch_error)?;
-        }
-
-        let join = thread::spawn(move || {
-            run_native_watch_loop(handle, paths, targets, watcher, rx, debounce, options)
+pub(super) fn spawn<T>(
+    handle: ReloadHandle<T>,
+    paths: Vec<PathBuf>,
+    debounce: Duration,
+    options: ReloadOptions,
+) -> Result<ConfigWatcher, ConfigError>
+where
+    T: Send + Sync + 'static,
+{
+    if Instant::now().checked_add(debounce).is_none() {
+        return Err(ConfigError::Watch {
+            message: "debounce duration is too large".to_owned(),
         });
-
-        Ok(Self {
-            stop: Some(tx),
-            join: Some(join),
-        })
+    }
+    let targets = prepare_watch_targets(&paths)?;
+    if targets.is_empty() {
+        return Err(ConfigError::Watch {
+            message: "at least one path must be watched".to_owned(),
+        });
     }
 
-    /// Stops the watcher and joins the background thread.
-    pub fn stop(mut self) {
-        self.shutdown();
+    let registrations = collect_watch_registrations(&targets);
+    let (tx, rx) = mpsc::channel();
+    let callback_tx = tx.clone();
+    let mut watcher = notify::recommended_watcher(move |event| {
+        let _ = callback_tx.send(WatchMessage::Event(event));
+    })
+    .map_err(map_watch_error)?;
+
+    for registration in &registrations {
+        registration
+            .register(&mut watcher)
+            .map_err(map_watch_error)?;
     }
 
-    fn shutdown(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(WatchMessage::Stop);
-        }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
+    let stopped = Arc::new(AtomicBool::new(false));
+    let events = NativeEvents {
+        rx,
+        stopped: Arc::clone(&stopped),
+    };
+    let join = thread::spawn(move || {
+        run_native_watch_loop(handle, paths, targets, watcher, events, debounce, options)
+    });
 
-impl Drop for NativeWatcher {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
+    Ok(ConfigWatcher {
+        stop: WatcherStop::Native { wake: tx, stopped },
+        join: Some(join),
+    })
 }
 
 fn map_watch_error(error: notify::Error) -> ConfigError {

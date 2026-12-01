@@ -1,68 +1,35 @@
 # tier
 
-`tier` is a Rust configuration library for typed, layered application config.
+A Rust library for typed configuration from defaults, files, environment variables,
+and command-line overrides, with value provenance and validation.
 
-It is built for projects that want one `serde` config type fed by code
-defaults, TOML files, environment variables, and CLI overrides.
+Requires **Rust 1.100.1 or later**. TOML is enabled by default.
 
-By default, `tier` only enables TOML support. `derive`, `clap`, `schema`,
-`watch`, `json`, and `yaml` stay opt-in.
+## Documentation
 
-## What It Does
+- [Quick start and features](crates/tier/README.md)
+- [Examples](crates/tier/examples)
+- [API reference](https://docs.rs/tier)
 
-- Loads config from defaults, files, env, and CLI in a predictable order
-- Deserializes directly into typed Rust structs
-- Treats env and `--set` inputs as strings first, with primitive coercion at deserialize time
-- Tracks where each value came from and surfaces validation and warning output
-- Optionally adds derive metadata, schema/docs export, and runtime reload
+## Workspace
 
-## Quick Start
+| Crate | Purpose |
+| --- | --- |
+| [tier](crates/tier) | Configuration loading, metadata, diagnostics, and reload |
+| [tier-derive](crates/tier-derive) | `TierConfig` and `TierPatch` derive macros |
 
-```rust,no_run
-use serde::{Deserialize, Serialize};
-use tier::ConfigLoader;
+Applications normally depend on `tier`; enable `derive` to use its re-exported macros.
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AppConfig {
-    port: u16,
-}
+## Development
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self { port: 3000 }
-    }
-}
-
-let loaded = ConfigLoader::new(AppConfig::default())
-    .file("config/app.toml")
-    .load()?;
-
-assert_eq!(loaded.config().port, 3000);
-# Ok::<(), tier::ConfigError>(())
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
 ```
 
-## Feature Flags
+CI checks Rust 1.100.1 and stable, feature combinations, documentation, and package
+builds. `Cargo.lock` is generated locally and ignored; CI resolves dependencies
+from the manifests on a fresh checkout.
 
-- `toml`: TOML file parsing and commented TOML examples
-- `derive`: `#[derive(TierConfig)]` metadata generation
-- `clap`: reusable config flags and diagnostics commands
-- `schema`: JSON Schema, env docs, and machine-readable reports
-- `watch`: native filesystem watcher backend
-- `json`: JSON file parsing
-- `yaml`: YAML file parsing
-
-## Examples And Docs
-
-- Crate documentation: [`crates/tier/README.md`](./crates/tier/README.md)
-- Examples: [`crates/tier/examples`](./crates/tier/examples)
-- API docs: <https://docs.rs/tier>
-
-## Scope
-
-Current scope stays focused on typed layered loading, metadata, diagnostics,
-validation, schema/docs output, and reload support.
-
-Out of scope for the current crate line:
-
-- remote configuration backends
-- full application-specific CLI generation from derive metadata
+See [CHANGELOG.md](CHANGELOG.md) for releases.

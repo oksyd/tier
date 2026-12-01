@@ -109,29 +109,23 @@ fn expand_named_field_metadata(
         }]);
     }
 
-    let nested_metadata = if attrs.leaf {
-        quote! { ::tier::ConfigMetadata::new() }
-    } else {
-        quote! { <#metadata_ty as ::tier::TierMetadata>::metadata() }
-    };
-
-    security_tokens.extend([
-        quote! {
+    if !attrs.leaf {
+        security_tokens.push(quote! {
             #accumulator.extend(::tier::metadata::prefixed_metadata(
                 #canonical_name_lit,
                 ::std::vec![#(::std::string::String::from(#alias_lits)),*],
-                #nested_metadata,
+                <#metadata_ty as ::tier::TierMetadata>::metadata(),
             ));
-        },
-        direct_field_metadata_tokens(
-            accumulator,
-            &canonical_name_lit,
-            &alias_lits,
-            &serde_attrs,
-            &attrs,
-            is_secret_type(metadata_ty),
-        )?,
-    ]);
+        });
+    }
+    security_tokens.push(direct_field_metadata_tokens(
+        accumulator,
+        &canonical_name_lit,
+        &alias_lits,
+        &serde_attrs,
+        &attrs,
+        is_secret_type(metadata_ty),
+    )?);
     Ok(security_tokens)
 }
 
@@ -143,46 +137,14 @@ fn expand_security_metadata(
 ) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let security_accumulator = format_ident!("__tier_security_metadata");
     let tokens = expand_named_field_metadata(field, context, &security_accumulator, None)?;
-    let selected = if only_aliases.is_empty() {
-        quote! { true }
-    } else {
-        quote! {
-            [#(#only_aliases),*].iter().any(|alias| {
-                __tier_path == *alias
-                    || __tier_path.strip_prefix(alias).is_some_and(|suffix| suffix.starts_with('.'))
-            })
-        }
-    };
     Ok(vec![quote! {
         {
             let mut #security_accumulator = ::tier::ConfigMetadata::new();
             #(#tokens)*
-            for (__tier_path, __tier_field) in #security_accumulator.fields_by_path() {
-                if __tier_field.is_secret()
-                    || __tier_field.allowed_sources().is_some()
-                    || __tier_field.denied_sources().is_some()
-                {
-                    // Protect accepted aliases without introducing ambiguous
-                    // alias rewrites between enum variants.
-                    for __tier_path in ::std::iter::once(__tier_path)
-                        .chain(__tier_field.aliases().iter().cloned())
-                    {
-                        if #selected {
-                            let mut __tier_security = ::tier::FieldMetadata::new(__tier_path);
-                            if __tier_field.is_secret() {
-                                __tier_security = __tier_security.secret();
-                            }
-                            if let Some(__tier_allowed) = __tier_field.allowed_sources() {
-                                __tier_security = __tier_security.allow_sources(__tier_allowed.iter().copied());
-                            }
-                            if let Some(__tier_denied) = __tier_field.denied_sources() {
-                                __tier_security = __tier_security.deny_sources(__tier_denied.iter().copied());
-                            }
-                            #accumulator.push(__tier_security);
-                        }
-                    }
-                }
-            }
+            #accumulator.extend_security_metadata(
+                #security_accumulator,
+                &[#(#only_aliases),*],
+            );
         }
     }])
 }

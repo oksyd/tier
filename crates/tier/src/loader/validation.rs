@@ -21,7 +21,6 @@ use self::rules::validate_declared_rule;
 pub(super) fn validate_declared_rules(
     value: &Value,
     metadata: &ConfigMetadata,
-    secret_paths: &BTreeSet<String>,
     report: &mut ConfigReport,
 ) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
@@ -45,16 +44,19 @@ pub(super) fn validate_declared_rules(
         if !is_present_value(actual) {
             continue;
         }
-        for effective in metadata.effective_validations_for(&matched_path) {
-            let rule = &effective.rule;
-            let field = effective.field;
-            if let Some(error) = validate_declared_rule(&matched_path, actual, rule, secret_paths) {
+        let Some(field) = metadata.effective_field_for(&matched_path) else {
+            continue;
+        };
+        for rule in &field.validations {
+            if let Some(error) =
+                validate_declared_rule(&matched_path, actual, rule, report.secret_paths())
+            {
                 let error = field.decorate_validation_error(rule, error);
                 match field.validation_level_for(rule) {
                     crate::ValidationLevel::Error => errors.push(error),
                     crate::ValidationLevel::Warning => {
                         let mut error = error;
-                        enrich_validation_error(&mut error, report, secret_paths);
+                        enrich_validation_error(&mut error, report);
                         report.record_warning(ConfigWarning::Validation(error));
                     }
                 }

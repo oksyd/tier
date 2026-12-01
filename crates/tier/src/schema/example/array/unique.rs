@@ -90,25 +90,16 @@ pub(in crate::schema::example) fn build_repeated_example_values(
     unique_items: bool,
     existing: &[Value],
 ) -> Vec<Value> {
-    let mut taken = if unique_items {
-        existing.to_vec()
-    } else {
-        Vec::new()
-    };
-    let mut rendered = Vec::with_capacity(count);
-    for _ in 0..count {
-        let value = if unique_items {
-            uniquify_example_value(example.clone(), schema, root, &taken)
-                .unwrap_or_else(|| example.clone())
-        } else {
-            example.clone()
-        };
-        if unique_items {
-            taken.push(value.clone());
-        }
-        rendered.push(value);
+    if !unique_items {
+        return vec![example; count];
     }
-    rendered
+    let mut taken = existing.to_vec();
+    Vec::from_fn(count, |_| {
+        let value = uniquify_example_value(example.clone(), schema, root, &taken)
+            .unwrap_or_else(|| example.clone());
+        taken.push(value.clone());
+        value
+    })
 }
 
 fn uniquify_example_value(

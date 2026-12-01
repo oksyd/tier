@@ -3,7 +3,7 @@ pub(crate) fn is_valid_hostname(value: &str) -> bool {
         return false;
     }
 
-    let hostname = value.strip_suffix('.').unwrap_or(value);
+    let hostname = value.trim_suffix('.');
     if hostname.is_empty() {
         return false;
     }

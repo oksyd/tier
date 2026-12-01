@@ -55,19 +55,11 @@ pub(crate) fn direct_field_metadata_tokens(
         builder = quote! { #builder.merge_strategy(#merge_strategy) };
     }
     if !attrs.sources.is_empty() {
-        let sources = attrs
-            .sources
-            .iter()
-            .map(|source| source.tokens())
-            .collect::<Vec<_>>();
+        let sources = attrs.sources.iter().map(|source| source.tokens());
         builder = quote! { #builder.allow_sources([#(#sources),*]) };
     }
     if !attrs.deny_sources.is_empty() {
-        let sources = attrs
-            .deny_sources
-            .iter()
-            .map(|source| source.tokens())
-            .collect::<Vec<_>>();
+        let sources = attrs.deny_sources.iter().map(|source| source.tokens());
         builder = quote! { #builder.deny_sources([#(#sources),*]) };
     }
     if attrs.non_empty {
@@ -168,10 +160,7 @@ pub(crate) fn direct_field_metadata_tokens(
     }
     for (rule, tags) in &attrs.validation_tags {
         let rule = LitStr::new(rule, field_name.span());
-        let tags = tags
-            .iter()
-            .map(|tag| LitStr::new(tag, field_name.span()))
-            .collect::<Vec<_>>();
+        let tags = tags.iter().map(|tag| LitStr::new(tag, field_name.span()));
         builder = quote! { #builder.validation_tags(#rule, [#(#tags),*]) };
     }
 

@@ -16,7 +16,7 @@ use super::super::path::{
     invalid_concrete_path_segment, try_normalize_external_path,
     try_normalize_external_path_with_explicit_arrays,
 };
-use super::binding::EnvBinding;
+use super::EnvBinding;
 
 pub(super) fn validate_binding_names(
     bindings: &BTreeMap<String, EnvBinding>,

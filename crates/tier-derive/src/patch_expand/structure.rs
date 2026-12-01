@@ -1,9 +1,10 @@
 use quote::quote;
 use syn::{DataStruct, Fields};
 
+use crate::field::named_field_ident;
 use crate::serde_attrs::{SerdeContainerAttrs, SerdeFieldContext};
 
-use super::field::expand_patch_fields_metadata;
+use super::field::expand_patch_bound_field;
 use super::validate::ensure_struct_patch_container_attrs;
 
 pub(super) fn expand_patch_struct(
@@ -14,7 +15,15 @@ pub(super) fn expand_patch_struct(
 
     let field_tokens = match data_struct.fields {
         Fields::Named(fields) => {
-            expand_patch_fields_metadata(fields, SerdeFieldContext::for_struct(container_attrs))?
+            let context = SerdeFieldContext::for_struct(container_attrs);
+            fields
+                .named
+                .into_iter()
+                .map(|field| {
+                    let field_ident = named_field_ident(&field)?;
+                    expand_patch_bound_field(field, context, quote! { &self.#field_ident })
+                })
+                .collect::<syn::Result<Vec<_>>>()?
         }
         Fields::Unnamed(fields) => {
             return Err(syn::Error::new_spanned(

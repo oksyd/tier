@@ -60,11 +60,9 @@ fn direct_array_prefix_allows(prefix: &str, other: &str, is_direct_array: bool) 
         return false;
     }
 
-    let Some(segments) = path_child_segments(other, prefix) else {
+    let Some(mut segments) = path_child_segments(other, prefix) else {
         return false;
     };
 
-    segments
-        .first()
-        .is_some_and(|segment| is_array_index_segment(segment))
+    segments.next().is_some_and(is_array_index_segment)
 }

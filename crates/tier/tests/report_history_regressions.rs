@@ -14,7 +14,7 @@ fn historical_object_paths_remain_explainable_after_array_replacement() {
     assert_eq!(explanation.steps.len(), 1);
     assert_eq!(explanation.steps[0].value, "historical");
     let audit = loaded.report().audit_report();
-    assert_eq!(audit.summary.trace_count, audit.traces.len());
+    assert_eq!(audit.doctor.summary.trace_count, audit.traces.len());
     assert!(audit.traces.contains_key("items.old"));
 }
 
@@ -25,12 +25,9 @@ fn audit_retains_exact_historical_numeric_object_keys() {
         .load()
         .unwrap();
     let audit = loaded.report().audit_report();
-    let historical = &audit.traces["items.00"].explanation;
+    let historical = &audit.traces["items.00"];
     assert_eq!(historical.path, "items.00");
     assert_eq!(historical.steps[0].value, "historical");
     assert!(historical.final_value.is_none());
-    assert_eq!(
-        audit.traces["items.0"].explanation.steps[0].value,
-        "current"
-    );
+    assert_eq!(audit.traces["items.0"].steps[0].value, "current");
 }

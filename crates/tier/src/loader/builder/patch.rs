@@ -47,22 +47,21 @@ impl<T> ConfigLoader<T> {
         patch.write_layer(&mut builder, "")?;
         let layer = builder.finish_deferred();
         if !layer.is_empty() {
-            self.custom_layers
+            self.options
+                .custom_layers
                 .push(PendingCustomLayer::DeferredPatch(layer));
         }
         Ok(self)
     }
 
-    #[cfg(feature = "clap")]
-    /// Adds a typed `clap`-style sparse override struct as the last CLI layer.
+    /// Adds a typed sparse override struct as the last arguments layer.
     ///
-    /// This is the ergonomic bridge for applications that already parse a
-    /// typed `clap` CLI and want to feed the parsed values into `tier` without
-    /// building a manual shadow patch struct.
+    /// The patch may come from any CLI parser; this method does not require
+    /// the `clap` feature or a second config-only CLI model.
     ///
-    /// `clap` remains responsible for CLI grammar, subcommands, trailing args,
-    /// and parse-time validation. `tier` only applies the already-parsed typed
-    /// values as a last-layer configuration patch.
+    /// The application parser owns grammar, subcommands, trailing args, and
+    /// parse-time validation. `tier` applies the parsed typed values after
+    /// environment and raw argument overrides.
     ///
     /// # Examples
     ///
@@ -93,7 +92,7 @@ impl<T> ConfigLoader<T> {
     ///         port: 3000,
     ///         token: None,
     ///     })
-    ///     .clap_overrides(&cli)?
+    ///     .args_patch(&cli)?
     ///     .load()?;
     ///
     /// assert_eq!(loaded.port, 8080);
@@ -102,83 +101,20 @@ impl<T> ConfigLoader<T> {
     /// # }
     /// # }
     /// ```
-    pub fn clap_overrides<P>(mut self, patch: &P) -> Result<Self, ConfigError>
+    pub fn args_patch<P>(mut self, patch: &P) -> Result<Self, ConfigError>
     where
         P: TierPatch,
     {
         let mut builder = crate::patch::PatchLayerBuilder::from_trace_deferred(SourceTrace {
             kind: SourceKind::Arguments,
-            name: "typed-clap".to_owned(),
+            name: "typed-args".to_owned(),
             location: None,
         });
         patch.write_layer(&mut builder, "")?;
         let layer = builder.finish_deferred();
         if !layer.is_empty() {
-            self.typed_arg_layers.push(layer);
+            self.options.typed_arg_layers.push(layer);
         }
         Ok(self)
-    }
-
-    #[cfg(feature = "clap")]
-    /// Projects a parsed CLI value onto the config-bearing patch portion and
-    /// applies it as the last CLI layer.
-    ///
-    /// This is the CLI-first companion to [`ConfigLoader::clap_overrides`].
-    /// It lets an application keep a full `clap` model with subcommands,
-    /// positional arguments, or trailing args, while only the selected
-    /// config-bearing sub-structure participates in `tier` overrides.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # #[cfg(all(feature = "derive", feature = "clap"))] {
-    /// # fn main() -> Result<(), tier::ConfigError> {
-    /// use clap::{Parser, Subcommand};
-    /// use serde::{Deserialize, Serialize};
-    /// use tier::{ConfigLoader, TierPatch};
-    ///
-    /// #[derive(Debug, Clone, Serialize, Deserialize)]
-    /// struct AppConfig {
-    ///     port: u16,
-    /// }
-    ///
-    /// #[derive(Debug, Clone, clap::Args, TierPatch, Default)]
-    /// struct ConfigArgs {
-    ///     #[arg(long)]
-    ///     port: Option<u16>,
-    /// }
-    ///
-    /// #[derive(Debug, Clone, Subcommand)]
-    /// enum Command {
-    ///     Serve {
-    ///         #[arg(last = true)]
-    ///         trailing: Vec<String>,
-    ///     },
-    /// }
-    ///
-    /// #[derive(Debug, Clone, Parser)]
-    /// struct AppCli {
-    ///     #[command(flatten)]
-    ///     config: ConfigArgs,
-    ///     #[command(subcommand)]
-    ///     command: Option<Command>,
-    /// }
-    ///
-    /// let cli = AppCli::parse_from(["app", "--port", "8080", "serve", "--", "extra"]);
-    /// let loaded = ConfigLoader::new(AppConfig { port: 3000 })
-    ///     .clap_overrides_from(&cli, |cli| &cli.config)?
-    ///     .load()?;
-    ///
-    /// assert_eq!(loaded.port, 8080);
-    /// # Ok(())
-    /// # }
-    /// # }
-    /// ```
-    pub fn clap_overrides_from<C, P, F>(self, cli: &C, project: F) -> Result<Self, ConfigError>
-    where
-        P: TierPatch,
-        F: FnOnce(&C) -> &P,
-    {
-        self.clap_overrides(project(cli))
     }
 }

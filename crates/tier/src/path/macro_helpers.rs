@@ -1,3 +1,4 @@
+use std::alloc::Allocator;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ pub trait PathPatternItem {
     type Item;
 }
 
-impl<T> PathPatternItem for Vec<T> {
+impl<T, A: Allocator> PathPatternItem for Vec<T, A> {
     type Item = T;
 }
 
@@ -20,7 +21,7 @@ where
     type Item = C::Item;
 }
 
-impl<C> PathPatternItem for Box<C>
+impl<C, A: Allocator> PathPatternItem for Box<C, A>
 where
     C: PathPatternItem,
 {
@@ -76,7 +77,7 @@ where
 pub fn normalize_macro_path(path: &str) -> String {
     path.split('.')
         .map(str::trim)
-        .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+        .map(|segment| segment.trim_prefix("r#"))
         .collect::<Vec<_>>()
         .join(".")
 }

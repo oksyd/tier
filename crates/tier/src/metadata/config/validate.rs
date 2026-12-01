@@ -15,7 +15,7 @@ impl ConfigMetadata {
             validate_field(self, field)?;
         }
 
-        for check in &self.checks {
+        for check in &self.check_specs {
             validate_check(check)?;
         }
 

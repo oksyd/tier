@@ -21,23 +21,13 @@ pub(super) fn validate_declared_rule(
         }
         ValidationRule::Min(min) => numeric::validate_min(path, actual, rule, secret_paths, min),
         ValidationRule::Max(max) => numeric::validate_max(path, actual, rule, secret_paths, max),
-        ValidationRule::MinLength(min) => {
-            collection::validate_min_length(path, actual, rule, secret_paths, *min)
-        }
-        ValidationRule::MaxLength(max) => {
-            collection::validate_max_length(path, actual, rule, secret_paths, *max)
-        }
-        ValidationRule::MinItems(min) => {
-            collection::validate_min_items(path, actual, rule, secret_paths, *min)
-        }
-        ValidationRule::MaxItems(max) => {
-            collection::validate_max_items(path, actual, rule, secret_paths, *max)
-        }
-        ValidationRule::MinProperties(min) => {
-            collection::validate_min_properties(path, actual, rule, secret_paths, *min)
-        }
-        ValidationRule::MaxProperties(max) => {
-            collection::validate_max_properties(path, actual, rule, secret_paths, *max)
+        ValidationRule::MinLength(_)
+        | ValidationRule::MaxLength(_)
+        | ValidationRule::MinItems(_)
+        | ValidationRule::MaxItems(_)
+        | ValidationRule::MinProperties(_)
+        | ValidationRule::MaxProperties(_) => {
+            collection::validate_count_bound(path, actual, rule, secret_paths)
         }
         ValidationRule::MultipleOf(factor) => {
             numeric::validate_multiple_of(path, actual, rule, secret_paths, factor)

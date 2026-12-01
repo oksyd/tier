@@ -469,9 +469,8 @@ fn loads_from_defaults_files_env_and_args() {
     );
     assert!(!password_explanation.to_string().contains("cli-secret"));
     assert!(
-        !loaded
-            .report()
-            .audit_json()
+        !serde_json::to_value(loaded.report().audit_report())
+            .unwrap()
             .to_string()
             .contains("cli-secret")
     );
@@ -1147,7 +1146,8 @@ fn public_validation_checks_preserve_bracket_array_intent() {
         ["value[0].password", "value.0.fallback"],
     );
 
-    let [ValidationCheck::RequiredWith { path, requires }] = metadata.checks() else {
+    let checks = metadata.checks().collect::<Vec<_>>();
+    let [ValidationCheck::RequiredWith { path, requires }] = checks.as_slice() else {
         panic!("expected one required_with check");
     };
 
@@ -1917,10 +1917,20 @@ fn prefixed_metadata_keeps_dot_alias_suffix_array_intent_separate() {
 #[test]
 fn env_preserves_numeric_map_keys_when_default_map_is_empty() {
     let loaded = ConfigLoader::new(DynamicKeyConfig::default())
-        .env(EnvSource::from_pairs([("APP__HEADERS__1048576", "value")]).prefix("APP"))
+        .env(
+            EnvSource::from_pairs([
+                ("APP__HEADERS__0042", "small"),
+                ("APP__HEADERS__1048576", "value"),
+            ])
+            .prefix("APP"),
+        )
         .load()
         .expect("empty maps should keep numeric environment path segments as keys");
 
+    assert_eq!(
+        loaded.headers.get("0042").map(String::as_str),
+        Some("small")
+    );
     assert_eq!(
         loaded.headers.get("1048576").map(String::as_str),
         Some("value")
@@ -1934,10 +1944,16 @@ fn args_preserve_numeric_map_keys_when_default_map_is_empty() {
             "tier",
             "--set",
             "headers.1048576=value",
+            "--set",
+            "headers.0042=small",
         ]))
         .load()
         .expect("empty maps should keep numeric CLI path segments as keys");
 
+    assert_eq!(
+        loaded.headers.get("0042").map(String::as_str),
+        Some("small")
+    );
     assert_eq!(
         loaded.headers.get("1048576").map(String::as_str),
         Some("value")
@@ -4277,6 +4293,25 @@ fn conflicting_duplicate_cli_override_paths_are_rejected() {
 }
 
 #[test]
+fn repeated_cli_indices_are_compared_using_the_array_shape() {
+    for defaults in [serde_json::json!({"rows": []}), serde_json::json!({})] {
+        let error = ConfigLoader::new(defaults)
+            .args(ArgsSource::from_args([
+                "app",
+                "--set",
+                "rows.00.name=a",
+                "--set",
+                "rows[0].name=b",
+            ]))
+            .load()
+            .unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidArg { message, .. } if message.contains("conflicting CLI overrides"))
+        );
+    }
+}
+
+#[test]
 fn conflicting_overlapping_cli_override_paths_are_rejected() {
     let error = ConfigLoader::new(AppConfig::default())
         .args(ArgsSource::from_args([
@@ -6449,7 +6484,7 @@ fn doctor_and_audit_outputs_are_structured() {
     assert!(doctor.summary.trace_count >= 1);
     assert_eq!(doctor.summary.secret_path_count, 1);
 
-    let doctor_json = loaded.report().doctor_json();
+    let doctor_json = serde_json::to_value(loaded.report().doctor_report()).unwrap();
     assert_eq!(
         doctor_json["format_version"].as_u64(),
         Some(REPORT_FORMAT_VERSION as u64)
@@ -6460,17 +6495,17 @@ fn doctor_and_audit_outputs_are_structured() {
         Some(1)
     );
 
-    let audit_json = loaded.report().audit_json();
+    let audit_json = serde_json::to_value(loaded.report().audit_report()).unwrap();
     assert_eq!(
         audit_json["format_version"].as_u64(),
         Some(REPORT_FORMAT_VERSION as u64)
     );
     assert_eq!(
-        audit_json["traces"]["server.port"]["explanation"]["final_value"].as_i64(),
+        audit_json["traces"]["server.port"]["final_value"].as_i64(),
         Some(9100)
     );
     assert_eq!(
-        audit_json["traces"]["db.password"]["explanation"]["final_value"].as_str(),
+        audit_json["traces"]["db.password"]["final_value"].as_str(),
         Some("***redacted***")
     );
 }
@@ -6492,7 +6527,7 @@ fn root_path_can_be_explained_and_reports_latest_source() {
     let latest = audit
         .traces
         .get("")
-        .and_then(|trace| trace.last_source.as_ref())
+        .and_then(|trace| trace.steps.last().map(|step| &step.source))
         .expect("root last source");
     assert_eq!(latest.kind, SourceKind::Environment);
 }
@@ -6614,7 +6649,7 @@ fn doctor_json_is_machine_readable() {
         .load()
         .expect("config loads");
 
-    let doctor = loaded.report().doctor_json();
+    let doctor = serde_json::to_value(loaded.report().doctor_report()).unwrap();
     assert_eq!(
         doctor["format_version"].as_u64(),
         Some(REPORT_FORMAT_VERSION as u64)
@@ -7364,7 +7399,7 @@ fn export_bundle_is_machine_readable_and_versioned() {
 
     let bundle = loaded.export_bundle(&EnvDocOptions::prefixed("APP"));
     assert_eq!(bundle.format_version, EXPORT_BUNDLE_FORMAT_VERSION);
-    assert_eq!(bundle.doctor.format_version, REPORT_FORMAT_VERSION);
+    assert_eq!(bundle.audit.doctor.format_version, REPORT_FORMAT_VERSION);
     assert_eq!(bundle.audit.format_version, REPORT_FORMAT_VERSION);
     assert_eq!(
         bundle.env_docs.format_version,

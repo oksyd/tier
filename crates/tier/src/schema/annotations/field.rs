@@ -1,6 +1,6 @@
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::{FieldMetadata, ValidationLevel};
+use crate::FieldMetadata;
 
 use super::redaction::{is_secret_schema_node, redact_example_value};
 use super::validation::apply_validation_schema_keywords;
@@ -59,15 +59,11 @@ pub(super) fn annotate_schema_node(node: &mut Value, field: &FieldMetadata) {
         Value::String(field.merge.to_string()),
     );
 
-    insert_source_policy_annotations(node, field);
-    insert_validation_annotations(node, field);
+    insert_source_policy_annotations(object, field);
+    insert_validation_annotations(object, field);
 }
 
-fn insert_source_policy_annotations(node: &mut Value, field: &FieldMetadata) {
-    let Some(object) = node.as_object_mut() else {
-        return;
-    };
-
+fn insert_source_policy_annotations(object: &mut Map<String, Value>, field: &FieldMetadata) {
     let allowed_sources = field.allowed_source_names();
     if !allowed_sources.is_empty() {
         object.insert(
@@ -84,18 +80,8 @@ fn insert_source_policy_annotations(node: &mut Value, field: &FieldMetadata) {
     }
 }
 
-fn insert_validation_annotations(node: &mut Value, field: &FieldMetadata) {
-    let Some(object) = node.as_object_mut() else {
-        return;
-    };
-
-    let schema_validations = field
-        .validations
-        .iter()
-        .filter(|rule| field.validation_level_for(rule) == ValidationLevel::Error)
-        .cloned()
-        .collect::<Vec<_>>();
-    apply_validation_schema_keywords(object, &schema_validations);
+fn insert_validation_annotations(object: &mut Map<String, Value>, field: &FieldMetadata) {
+    apply_validation_schema_keywords(object, field);
     if !field.validations.is_empty() {
         object.insert(
             "x-tier-validate".to_owned(),

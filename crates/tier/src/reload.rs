@@ -14,10 +14,8 @@ mod sync;
 mod watch;
 
 pub use self::model::{ReloadEvent, ReloadFailure, ReloadFailurePolicy, ReloadOptions};
-#[cfg(feature = "watch")]
-pub use self::native::NativeWatcher;
-pub use self::polling::PollingWatcher;
 pub use self::summary::{ConfigChange, ReloadSummary};
+pub use self::watch::ConfigWatcher;
 
 type LoaderFn<T> = dyn Fn() -> Result<LoadedConfig<T>, ConfigError> + Send + Sync + 'static;
 
@@ -51,9 +49,13 @@ type LoaderFn<T> = dyn Fn() -> Result<LoadedConfig<T>, ConfigError> + Send + Syn
 /// # Ok::<(), tier::ConfigError>(())
 /// ```
 pub struct ReloadHandle<T> {
-    state: Arc<RwLock<Arc<LoadedConfig<T>>>>,
-    loader: Arc<LoaderFn<T>>,
-    reload_gate: Arc<Mutex<()>>,
-    last_error: Arc<Mutex<Option<String>>>,
-    subscribers: Arc<Mutex<Vec<Sender<ReloadEvent>>>>,
+    shared: Arc<ReloadState<T>>,
+}
+
+struct ReloadState<T> {
+    snapshot: RwLock<Arc<LoadedConfig<T>>>,
+    loader: Box<LoaderFn<T>>,
+    reload_gate: Mutex<()>,
+    last_error: Mutex<Option<String>>,
+    subscribers: Mutex<Vec<Sender<ReloadEvent>>>,
 }

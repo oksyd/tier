@@ -30,22 +30,26 @@ impl ConfigMetadata {
     where
         I: IntoIterator<Item = FieldMetadata>,
     {
+        let previous_len = self.fields.len();
         self.fields.extend(fields);
-        self.normalize();
+        if self.fields.len() != previous_len {
+            self.normalize();
+        }
     }
 
     /// Extends the metadata with another metadata set.
     pub fn extend(&mut self, other: Self) {
+        if other.fields.is_empty() && other.check_specs.is_empty() {
+            return;
+        }
         self.fields.extend(other.fields);
         self.check_specs.extend(other.check_specs);
-        self.pending_checks.extend(other.pending_checks);
         self.normalize();
     }
 
     /// Adds a cross-field validation check.
     pub fn push_check(&mut self, check: ValidationCheck) {
-        self.pending_checks.push(check);
-        self.normalize();
+        self.extend_check_specs(ValidationCheckSpec::from_public(check));
     }
 
     /// Extends the metadata with additional cross-field validation checks.
@@ -53,16 +57,22 @@ impl ConfigMetadata {
     where
         I: IntoIterator<Item = ValidationCheck>,
     {
-        self.pending_checks.extend(checks);
-        self.normalize();
+        self.extend_check_specs(
+            checks
+                .into_iter()
+                .filter_map(ValidationCheckSpec::from_public),
+        );
     }
 
     pub(crate) fn extend_check_specs<I>(&mut self, checks: I)
     where
         I: IntoIterator<Item = ValidationCheckSpec>,
     {
+        let previous_len = self.check_specs.len();
         self.check_specs.extend(checks);
-        self.normalize();
+        if self.check_specs.len() != previous_len {
+            self.normalize();
+        }
     }
 
     /// Adds a cross-field validation check in builder style.

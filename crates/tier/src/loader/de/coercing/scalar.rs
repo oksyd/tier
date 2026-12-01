@@ -45,19 +45,6 @@ pub(super) fn parse_bool(raw: &str) -> Option<bool> {
     None
 }
 
-pub(super) fn deserialize_integer<'de, 'a, V, T, F>(
-    de: &CoercingDeserializer<'a>,
-    visitor: V,
-    visit: F,
-) -> Result<V::Value, ValueDeError>
-where
-    V: Visitor<'de>,
-    T: FromStr,
-    F: FnOnce(V, T) -> Result<V::Value, ValueDeError>,
-{
-    deserialize_number(de, visitor, visit)
-}
-
 pub(super) fn deserialize_float<'de, 'a, V, T, F>(
     de: &CoercingDeserializer<'a>,
     visitor: V,
@@ -101,7 +88,7 @@ where
     }
 }
 
-fn deserialize_number<'de, 'a, V, T, F>(
+pub(super) fn deserialize_integer<'de, 'a, V, T, F>(
     de: &CoercingDeserializer<'a>,
     visitor: V,
     visit: F,

@@ -1,5 +1,6 @@
 # Rust
 /target/
+/Cargo.lock
 **/*.rs.bk
 
 # Internal/private directories (must never be published)
@@ -30,5 +31,3 @@ CONTEXT.md
 # OS-generated files
 .DS_Store
 Thumbs.db
-
-Cargo.lock

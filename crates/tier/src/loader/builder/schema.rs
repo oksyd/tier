@@ -9,10 +9,11 @@ where
     /// Discovers secret paths from the target type's JSON Schema.
     #[must_use]
     pub fn discover_secret_paths_from_schema(mut self) -> Self {
-        self.dynamic_secret_paths = Some(super::super::schema_secrets::secret_paths_for_value::<T>);
-        for path in schema_secret_paths::<T>() {
-            self.secret_paths.insert(SecretPathSpec::new(path));
+        let schema = crate::schema::json_schema_for::<T>();
+        for path in schema_secret_paths(&schema) {
+            self.options.secret_paths.insert(SecretPathSpec::new(path));
         }
+        self.options.secret_schema = Some(schema);
         self
     }
 }

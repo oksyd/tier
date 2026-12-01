@@ -209,7 +209,7 @@ pub(super) fn trim_object_example_properties(
 }
 
 fn literal_regex_prefix(pattern: &str) -> Option<String> {
-    let pattern = pattern.strip_prefix('^').unwrap_or(pattern);
+    let pattern = pattern.trim_prefix('^');
     let mut prefix = String::new();
     let mut escaped = false;
 

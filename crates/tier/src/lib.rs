@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::expect_used, clippy::panic, clippy::unwrap_used))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -38,8 +37,7 @@ pub use crate::cli::{TierCli, TierCliCommand};
 #[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
 pub use crate::docs::{
     ENV_DOCS_FORMAT_VERSION, EnvDocEntry, EnvDocOptions, EnvDocsReport, env_docs_for,
-    env_docs_json, env_docs_json_pretty, env_docs_markdown, env_docs_report, env_docs_report_json,
-    env_docs_report_json_pretty,
+    env_docs_markdown, env_docs_report,
 };
 pub use crate::error::{
     ConfigError, EnvironmentVariableComponent, PathProvenance, UnknownField, ValidationError,
@@ -55,16 +53,13 @@ pub use crate::metadata::{
     ValidationLevel, ValidationNumber, ValidationRule, ValidationRuleConfig, ValidationValue,
 };
 pub use crate::patch::{Patch, TierPatch};
-#[cfg(feature = "watch")]
-#[cfg_attr(docsrs, doc(cfg(feature = "watch")))]
-pub use crate::reload::NativeWatcher;
 pub use crate::reload::{
-    ConfigChange, PollingWatcher, ReloadEvent, ReloadFailure, ReloadFailurePolicy, ReloadHandle,
+    ConfigChange, ConfigWatcher, ReloadEvent, ReloadFailure, ReloadFailurePolicy, ReloadHandle,
     ReloadOptions, ReloadSummary,
 };
 pub use crate::report::{
     AppliedMigration, AuditReport, ConfigReport, ConfigWarning, DeprecatedField, DoctorReport,
-    Explanation, REPORT_FORMAT_VERSION, ReportSummary, ResolutionStep, TraceAudit,
+    Explanation, REPORT_FORMAT_VERSION, ReportSummary, ResolutionStep,
 };
 #[cfg(feature = "schema")]
 #[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
@@ -76,11 +71,8 @@ pub use crate::schema::config_example_toml;
 #[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
 pub use crate::schema::{
     ConfigExampleReport, JsonSchema, JsonSchemaReport, SCHEMA_EXPORT_FORMAT_VERSION,
-    annotated_json_schema_for, annotated_json_schema_pretty, annotated_json_schema_report,
-    annotated_json_schema_report_json, annotated_json_schema_report_json_pretty,
-    config_example_for, config_example_pretty, config_example_report, config_example_report_json,
-    config_example_report_json_pretty, json_schema_for, json_schema_pretty, json_schema_report,
-    json_schema_report_json, json_schema_report_json_pretty,
+    annotated_json_schema_for, annotated_json_schema_report, config_example_for,
+    config_example_report, json_schema_for, json_schema_report,
 };
 pub use crate::secret::Secret;
 #[cfg(feature = "derive")]

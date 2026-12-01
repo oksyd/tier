@@ -64,6 +64,9 @@ impl FileSource {
     }
 
     /// Creates a required file source that searches candidate paths in order.
+    ///
+    /// Missing paths are skipped. The first file found is loaded without
+    /// resolving later candidates. Other read errors and parse errors are returned.
     #[must_use]
     pub fn search<I, P>(paths: I) -> Self
     where
@@ -78,6 +81,9 @@ impl FileSource {
     }
 
     /// Creates an optional file source that searches candidate paths in order.
+    ///
+    /// Returns no layer if every path is missing. Other read errors and parse
+    /// errors are returned, just as for a required source.
     #[must_use]
     pub fn optional_search<I, P>(paths: I) -> Self
     where

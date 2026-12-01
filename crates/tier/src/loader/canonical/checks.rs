@@ -1,7 +1,10 @@
 use serde_json::Value;
 
 use crate::ConfigError;
-use crate::metadata::{AliasOverrideSpec, ConfigMetadata, MetadataPathSpec, ValidationCheckSpec};
+use crate::metadata::{
+    AliasOverrideSpec, MetadataPathSpec, ValidationCheckSpec,
+    canonicalize_path_with_alias_specs_and_array_segments,
+};
 
 use super::super::Layer;
 use super::metadata::{
@@ -125,7 +128,7 @@ fn canonicalize_path_spec_with_aliases(
     shape: Option<&Value>,
 ) -> MetadataPathSpec {
     let (canonical, explicit_array_segments) =
-        ConfigMetadata::canonicalize_path_with_alias_specs_and_array_segments(
+        canonicalize_path_with_alias_specs_and_array_segments(
             &path.path,
             &path.explicit_array_segments,
             aliases,

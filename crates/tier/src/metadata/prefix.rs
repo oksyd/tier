@@ -7,12 +7,6 @@ use super::paths::{
 };
 use super::{ConfigMetadata, FieldMetadata, MetadataPathSpec};
 
-#[derive(Clone)]
-struct PrefixSpec {
-    path: String,
-    explicit_array_segments: BTreeSet<usize>,
-}
-
 /// Prefixes child metadata paths with a parent field name.
 #[must_use]
 pub fn prefixed_metadata(
@@ -20,25 +14,21 @@ pub fn prefixed_metadata(
     prefix_aliases: Vec<String>,
     metadata: ConfigMetadata,
 ) -> ConfigMetadata {
+    if metadata.fields.is_empty() && metadata.check_specs.is_empty() {
+        return metadata;
+    }
     let prefix = normalize_prefix(prefix);
     if prefix.path.is_empty() {
         return metadata;
     }
+    let prefix_segment_count = path_segments(&prefix.path).len();
     let prefix_aliases = prefix_aliases
         .into_iter()
         .map(|alias| normalize_prefix(&alias))
         .collect::<Vec<_>>();
 
     let mut prefixed = ConfigMetadata::from_fields(metadata.fields.into_iter().map(|field| {
-        let canonical_suffix = field.path.clone();
-        let prefix_segment_count = prefix.segment_count();
-        let alias_suffixes = if field.aliases.is_empty() {
-            vec![canonical_suffix.clone()]
-        } else {
-            let mut suffixes = vec![canonical_suffix.clone()];
-            suffixes.extend(field.aliases.iter().cloned());
-            suffixes
-        };
+        let canonical_suffix = &field.path;
 
         let path = if canonical_suffix.is_empty() {
             prefix.path.clone()
@@ -63,7 +53,7 @@ pub fn prefixed_metadata(
                 aliases.push(prefix_alias.path.clone());
                 continue;
             }
-            for suffix in &alias_suffixes {
+            for suffix in std::iter::once(canonical_suffix).chain(field.aliases.iter()) {
                 if prefix_alias.path.is_empty() {
                     aliases.push(suffix.clone());
                 } else {
@@ -77,8 +67,12 @@ pub fn prefixed_metadata(
             prefix_segment_count,
             &field.path_explicit_array_segments,
         );
-        let alias_explicit_array_segments =
-            prefix_alias_explicit_array_segments(&prefix, &prefix_aliases, &field);
+        let alias_explicit_array_segments = prefix_alias_explicit_array_segments(
+            &prefix,
+            prefix_segment_count,
+            &prefix_aliases,
+            &field,
+        );
 
         FieldMetadata {
             path,
@@ -92,27 +86,14 @@ pub fn prefixed_metadata(
         metadata
             .check_specs
             .into_iter()
-            .filter_map(|check| check.prefixed(&prefix.as_path_spec())),
+            .filter_map(|check| check.prefixed(&prefix)),
     );
     prefixed
 }
 
-impl PrefixSpec {
-    fn segment_count(&self) -> usize {
-        path_segments(&self.path).len()
-    }
-
-    fn as_path_spec(&self) -> MetadataPathSpec {
-        MetadataPathSpec {
-            path: self.path.clone(),
-            explicit_array_segments: self.explicit_array_segments.clone(),
-        }
-    }
-}
-
-fn normalize_prefix(prefix: &str) -> PrefixSpec {
+fn normalize_prefix(prefix: &str) -> MetadataPathSpec {
     if prefix.is_empty() {
-        return PrefixSpec {
+        return MetadataPathSpec {
             path: String::new(),
             explicit_array_segments: BTreeSet::new(),
         };
@@ -122,18 +103,18 @@ fn normalize_prefix(prefix: &str) -> PrefixSpec {
         .ok()
         .filter(|(normalized, _)| !normalized.is_empty())
         .unwrap_or_else(|| (prefix.to_owned(), BTreeSet::new()));
-    PrefixSpec {
+    MetadataPathSpec {
         path,
         explicit_array_segments,
     }
 }
 
 fn prefix_alias_explicit_array_segments(
-    prefix: &PrefixSpec,
-    prefix_aliases: &[PrefixSpec],
+    prefix: &MetadataPathSpec,
+    prefix_segment_count: usize,
+    prefix_aliases: &[MetadataPathSpec],
     field: &FieldMetadata,
 ) -> BTreeMap<String, BTreeSet<usize>> {
-    let prefix_segment_count = prefix.segment_count();
     let mut explicit = BTreeMap::new();
     let empty_segments = BTreeSet::new();
 
@@ -158,17 +139,9 @@ fn prefix_alias_explicit_array_segments(
         );
     }
 
-    let alias_suffixes = if field.aliases.is_empty() {
-        vec![field.path.clone()]
-    } else {
-        let mut suffixes = vec![field.path.clone()];
-        suffixes.extend(field.aliases.iter().cloned());
-        suffixes
-    };
-
     for prefix_alias in prefix_aliases {
-        let prefix_alias_segment_count = prefix_alias.segment_count();
-        for suffix in &alias_suffixes {
+        let prefix_alias_segment_count = path_segments(&prefix_alias.path).len();
+        for suffix in std::iter::once(&field.path).chain(field.aliases.iter()) {
             let source_segments = if suffix == &field.path {
                 &field.path_explicit_array_segments
             } else {

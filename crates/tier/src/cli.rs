@@ -1,13 +1,15 @@
 use std::path::PathBuf;
 
 #[cfg(all(feature = "schema", not(feature = "toml")))]
-use crate::config_example_pretty;
+use crate::config_example_for;
 #[cfg(all(feature = "schema", feature = "toml"))]
 use crate::config_example_toml;
+#[cfg(feature = "schema")]
+use crate::export::json_pretty;
 use crate::{ArgsSource, ConfigError, ConfigLoader, LoadedConfig};
 #[cfg(feature = "schema")]
 use crate::{
-    EnvDocOptions, JsonSchema, TierMetadata, annotated_json_schema_pretty, env_docs_markdown,
+    EnvDocOptions, JsonSchema, TierMetadata, annotated_json_schema_for, env_docs_markdown,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,20 +154,11 @@ impl TierCli {
     /// Converts parsed CLI flags into an [`ArgsSource`] suitable for [`ConfigLoader`].
     #[must_use]
     pub fn to_args_source(&self) -> ArgsSource {
-        let mut args = vec![std::ffi::OsString::from("tier")];
-        for path in &self.config {
-            args.push("--config".into());
-            args.push(path.as_os_str().to_owned());
-        }
-        if let Some(profile) = &self.profile {
-            args.push("--profile".into());
-            args.push(profile.into());
-        }
-        for assignment in &self.set {
-            args.push("--set".into());
-            args.push(assignment.into());
-        }
-        ArgsSource::from_os_args(args)
+        ArgsSource::from_options(
+            self.config.iter().map(crate::FileSource::new).collect(),
+            self.profile.clone(),
+            self.set.clone(),
+        )
     }
 
     /// Applies CLI-derived overrides onto an existing [`ConfigLoader`].
@@ -242,7 +235,10 @@ impl TierCli {
         T: JsonSchema + TierMetadata,
     {
         match self.command() {
-            TierCliCommand::PrintConfigSchema => Some(annotated_json_schema_pretty::<T>()),
+            TierCliCommand::PrintConfigSchema => Some(json_pretty(
+                &annotated_json_schema_for::<T>(),
+                "{\"error\":\"failed to render schema\"}",
+            )),
             TierCliCommand::PrintEnvDocs => Some(env_docs_markdown::<T>(&self.env_doc_options())),
             TierCliCommand::PrintConfigExample => {
                 #[cfg(feature = "toml")]
@@ -251,7 +247,10 @@ impl TierCli {
                 }
                 #[cfg(not(feature = "toml"))]
                 {
-                    Some(config_example_pretty::<T>())
+                    Some(json_pretty(
+                        &config_example_for::<T>(),
+                        "{\"error\":\"failed to render example config\"}",
+                    ))
                 }
             }
             _ => None,

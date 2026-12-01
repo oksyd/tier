@@ -1,4 +1,6 @@
-use crate::{JsonSchema, TierMetadata, json_schema_for};
+use serde_json::Value;
+
+use crate::{ConfigMetadata, JsonSchema, TierMetadata, json_schema_for};
 
 mod collect;
 mod metadata;
@@ -9,10 +11,7 @@ use self::collect::collect_env_docs;
 use self::metadata::{apply_field_metadata, merge_duplicate_env_docs};
 
 pub use self::model::{ENV_DOCS_FORMAT_VERSION, EnvDocEntry, EnvDocOptions, EnvDocsReport};
-pub use self::render::{
-    env_docs_json, env_docs_json_pretty, env_docs_markdown, env_docs_report, env_docs_report_json,
-    env_docs_report_json_pretty,
-};
+pub use self::render::{env_docs_markdown, env_docs_report};
 
 /// Generates environment variable documentation rows from a configuration schema.
 ///
@@ -53,14 +52,21 @@ where
     T: JsonSchema + TierMetadata,
 {
     let schema = json_schema_for::<T>();
+    env_docs_from_schema(&schema, &T::metadata(), options)
+}
+
+pub(crate) fn env_docs_from_schema(
+    schema: &Value,
+    metadata: &ConfigMetadata,
+    options: &EnvDocOptions,
+) -> Vec<EnvDocEntry> {
     let mut docs = Vec::new();
-    collect_env_docs(&schema, &mut docs);
-    let metadata = T::metadata();
+    collect_env_docs(schema, &mut docs);
     docs.sort_by(|left, right| left.path.cmp(&right.path));
     docs = merge_duplicate_env_docs(docs);
 
     for entry in &mut docs {
-        apply_field_metadata(entry, &schema, &metadata, options);
+        apply_field_metadata(entry, schema, metadata, options);
     }
 
     docs

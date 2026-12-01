@@ -8,7 +8,7 @@ impl<T> ConfigLoader<T> {
     pub fn secret_path(mut self, path: impl Into<String>) -> Self {
         let path = path.into();
         if !path.is_empty() && path != "." {
-            self.secret_paths.insert(SecretPathSpec::new(path));
+            self.options.secret_paths.insert(SecretPathSpec::new(path));
         }
         self
     }
@@ -20,14 +20,14 @@ impl<T> ConfigLoader<T> {
     /// declared validations without enabling the `derive` feature.
     #[must_use]
     pub fn metadata(mut self, metadata: ConfigMetadata) -> Self {
-        self.metadata.extend(metadata);
+        self.options.metadata.extend(metadata);
         self
     }
 
     /// Sets the active profile used by `{profile}` path templates.
     #[must_use]
     pub fn profile(mut self, profile: impl Into<String>) -> Self {
-        self.profile = Some(profile.into());
+        self.options.profile = Some(profile.into());
         self
     }
 
@@ -46,7 +46,7 @@ impl<T> ConfigLoader<T> {
     /// Sets the unknown field policy.
     #[must_use]
     pub fn unknown_field_policy(mut self, policy: UnknownFieldPolicy) -> Self {
-        self.unknown_field_policy = policy;
+        self.options.unknown_field_policy = policy;
         self
     }
 

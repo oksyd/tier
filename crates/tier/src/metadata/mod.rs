@@ -12,6 +12,8 @@ mod paths;
 mod prefix;
 mod validation;
 
+pub(crate) use config::canonicalize_path_with_alias_specs_and_array_segments;
+
 pub use self::env::EnvDecoder;
 pub use self::merge::MergeStrategy;
 pub use self::prefix::prefixed_metadata;
@@ -55,8 +57,6 @@ pub use self::validation::{
 /// ```
 pub struct ConfigMetadata {
     fields: Vec<FieldMetadata>,
-    pending_checks: Vec<ValidationCheck>,
-    checks: Vec<ValidationCheck>,
     check_specs: Vec<ValidationCheckSpec>,
 }
 
@@ -93,11 +93,6 @@ pub struct FieldMetadata {
 pub(crate) struct EffectiveSourcePolicy {
     pub(crate) allowed_sources: Option<BTreeSet<SourceKind>>,
     pub(crate) denied_sources: Option<BTreeSet<SourceKind>>,
-}
-
-pub(crate) struct EffectiveValidation {
-    pub(crate) field: FieldMetadata,
-    pub(crate) rule: ValidationRule,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

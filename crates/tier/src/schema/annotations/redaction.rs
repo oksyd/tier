@@ -145,25 +145,33 @@ fn redact_schema_node(
     if secret && let Some(reference) = object.get("$ref").and_then(Value::as_str) {
         secret_refs.insert(reference.to_owned());
     }
-    let schema = Value::Object(object.clone());
     for keyword in ["default", "example", "examples"] {
-        let Some(annotation) = object.get_mut(keyword) else {
+        let Some(mut annotation) = node
+            .as_object_mut()
+            .and_then(|object| object.remove(keyword))
+        else {
             continue;
         };
         if secret {
-            *annotation = redact_example_value(annotation);
+            annotation = redact_example_value(&annotation);
         } else if keyword == "examples" {
             if let Some(examples) = annotation.as_array_mut() {
                 for example in examples {
-                    redact_value_for_schema(example, &schema, root, &mut BTreeSet::new());
+                    redact_value_for_schema(example, node, root, &mut BTreeSet::new());
                 }
             }
         } else {
-            redact_value_for_schema(annotation, &schema, root, &mut BTreeSet::new());
+            redact_value_for_schema(&mut annotation, node, root, &mut BTreeSet::new());
+        }
+        if let Some(object) = node.as_object_mut() {
+            object.insert(keyword.to_owned(), annotation);
         }
     }
 
     // Visit schema positions only: objects within example/default data are not schemas.
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
     for keyword in SCHEMA_MAP_KEYWORDS {
         if let Some(children) = object.get_mut(keyword).and_then(Value::as_object_mut) {
             for child in children.values_mut() {

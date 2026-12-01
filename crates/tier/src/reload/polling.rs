@@ -1,83 +1,51 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
-use super::{ReloadFailurePolicy, ReloadHandle, ReloadOptions};
+use super::watch::WatcherStop;
+use super::{ConfigWatcher, ReloadFailurePolicy, ReloadHandle, ReloadOptions};
 
-/// Handle for a background polling watcher.
-///
-/// Keep this handle alive while watching. Dropping it stops the watcher and
-/// waits for any reload already in progress.
-#[must_use = "dropping the watcher stops background reloads"]
-pub struct PollingWatcher {
-    stop: Sender<()>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl PollingWatcher {
-    pub(super) fn spawn<T>(
-        handle: ReloadHandle<T>,
-        paths: Vec<PathBuf>,
-        interval: Duration,
-        options: ReloadOptions,
-    ) -> Self
-    where
-        T: Send + Sync + 'static,
-    {
-        let (stop, stop_rx) = mpsc::channel();
-        let interval = effective_interval(interval);
-        // Capture the baseline before returning so immediate edits are observed.
-        let mut seen = collect_mtimes(&paths);
-        let join = thread::spawn(move || {
-            loop {
-                if stop_rx.recv_timeout(interval).is_ok() {
-                    return;
-                }
-
-                let current = collect_mtimes(&paths);
-                if current == seen {
-                    continue;
-                }
-
-                let reload_result = handle.reload_with_options(&options);
-                seen = current;
-                if reload_result.is_err()
-                    && matches!(options.on_error, ReloadFailurePolicy::StopWatcher)
-                {
-                    return;
-                }
+pub(super) fn spawn<T>(
+    handle: ReloadHandle<T>,
+    paths: Vec<PathBuf>,
+    interval: Duration,
+    options: ReloadOptions,
+) -> ConfigWatcher
+where
+    T: Send + Sync + 'static,
+{
+    let (stop, stop_rx) = mpsc::channel();
+    let interval = interval.max(Duration::from_millis(1));
+    // Capture the baseline before returning so immediate edits are observed.
+    let mut seen = collect_mtimes(&paths);
+    let join = thread::spawn(move || {
+        loop {
+            match stop_rx.recv_timeout(interval) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
             }
-        });
 
-        Self {
-            stop,
-            join: Some(join),
+            let current = collect_mtimes(&paths);
+            if current == seen {
+                continue;
+            }
+
+            let reload_result = handle.reload_with_options(&options);
+            seen = current;
+            if reload_result.is_err()
+                && matches!(options.on_error, ReloadFailurePolicy::StopWatcher)
+            {
+                return;
+            }
         }
-    }
+    });
 
-    /// Stops the watcher and joins the background thread.
-    pub fn stop(mut self) {
-        self.shutdown();
+    ConfigWatcher {
+        stop: WatcherStop::Polling(stop),
+        join: Some(join),
     }
-
-    fn shutdown(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
-impl Drop for PollingWatcher {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
-fn effective_interval(interval: Duration) -> Duration {
-    interval.max(Duration::from_millis(1))
 }
 
 #[derive(PartialEq, Eq)]

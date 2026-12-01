@@ -12,9 +12,9 @@ use tier::config_example_toml;
 use tier::{
     ConfigLoader, ConfigMetadata, ENV_DOCS_FORMAT_VERSION, EnvDocOptions, FieldMetadata,
     MergeStrategy, SCHEMA_EXPORT_FORMAT_VERSION, Secret, SourceKind, TierMetadata, ValidationLevel,
-    ValidationRule, annotated_json_schema_for, annotated_json_schema_report_json,
-    config_example_for, config_example_report_json, env_docs_for, env_docs_json, env_docs_markdown,
-    env_docs_report_json, json_schema_for, json_schema_report_json,
+    ValidationRule, annotated_json_schema_for, annotated_json_schema_report, config_example_for,
+    config_example_report, env_docs_for, env_docs_markdown, env_docs_report, json_schema_for,
+    json_schema_report,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4580,7 +4580,10 @@ fn generates_environment_docs_from_schema() {
     assert!(markdown.contains("email"));
     assert!(markdown.contains("min=1"));
 
-    let docs_json = env_docs_json::<SchemaConfig>(&EnvDocOptions::prefixed("APP"));
+    let docs_json = serde_json::to_value(env_docs_for::<SchemaConfig>(&EnvDocOptions::prefixed(
+        "APP",
+    )))
+    .unwrap();
     let docs_array = docs_json.as_array().expect("env docs json array");
     assert!(docs_array.iter().any(|entry| {
         entry["path"].as_str() == Some("server.host")
@@ -4597,7 +4600,10 @@ fn generates_environment_docs_from_schema() {
             && entry["validation_tags"]["url"] == serde_json::json!(["network", "public"])
     }));
 
-    let array_docs_json = env_docs_json::<ArraySchemaConfig>(&EnvDocOptions::prefixed("APP"));
+    let array_docs_json = serde_json::to_value(env_docs_for::<ArraySchemaConfig>(
+        &EnvDocOptions::prefixed("APP"),
+    ))
+    .unwrap();
     let array_docs_array = array_docs_json
         .as_array()
         .expect("array env docs json array");
@@ -4607,7 +4613,10 @@ fn generates_environment_docs_from_schema() {
             && entry["secret"].as_bool() == Some(true)
     }));
 
-    let docs_report = env_docs_report_json::<SchemaConfig>(&EnvDocOptions::prefixed("APP"));
+    let docs_report = serde_json::to_value(env_docs_report::<SchemaConfig>(
+        &EnvDocOptions::prefixed("APP"),
+    ))
+    .unwrap();
     assert_eq!(
         docs_report["format_version"].as_u64(),
         Some(ENV_DOCS_FORMAT_VERSION as u64)
@@ -4620,21 +4629,22 @@ fn generates_environment_docs_from_schema() {
 
 #[test]
 fn versioned_schema_and_example_exports_are_structured() {
-    let schema_report = json_schema_report_json::<SchemaConfig>();
+    let schema_report = serde_json::to_value(json_schema_report::<SchemaConfig>()).unwrap();
     assert_eq!(
         schema_report["format_version"].as_u64(),
         Some(SCHEMA_EXPORT_FORMAT_VERSION as u64)
     );
     assert_eq!(schema_report["schema"]["type"].as_str(), Some("object"));
 
-    let annotated_report = annotated_json_schema_report_json::<SchemaConfig>();
+    let annotated_report =
+        serde_json::to_value(annotated_json_schema_report::<SchemaConfig>()).unwrap();
     assert_eq!(
         annotated_report["format_version"].as_u64(),
         Some(SCHEMA_EXPORT_FORMAT_VERSION as u64)
     );
     assert!(annotated_report["schema"]["properties"]["website"]["x-tier-validate"].is_array());
 
-    let example_report = config_example_report_json::<SchemaConfig>();
+    let example_report = serde_json::to_value(config_example_report::<SchemaConfig>()).unwrap();
     assert_eq!(
         example_report["format_version"].as_u64(),
         Some(SCHEMA_EXPORT_FORMAT_VERSION as u64)

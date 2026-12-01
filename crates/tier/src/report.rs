@@ -16,15 +16,15 @@ mod state;
 pub use self::model::ExportBundleReport;
 pub use self::model::{
     AppliedMigration, AuditReport, ConfigWarning, DeprecatedField, DoctorReport, Explanation,
-    ReportSummary, ResolutionStep, TraceAudit,
+    ReportSummary, ResolutionStep,
 };
 
 /// Stable version tag for machine-readable doctor and audit reports.
-pub const REPORT_FORMAT_VERSION: u32 = 3;
+pub const REPORT_FORMAT_VERSION: u32 = 4;
 
 #[cfg(feature = "schema")]
 /// Stable version tag for machine-readable export bundles.
-pub const EXPORT_BUNDLE_FORMAT_VERSION: u32 = 1;
+pub const EXPORT_BUNDLE_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 /// Post-load diagnostics including source traces, warnings, and redacted output helpers.
@@ -32,10 +32,9 @@ pub const EXPORT_BUNDLE_FORMAT_VERSION: u32 = 1;
 /// `ConfigReport` is returned alongside the final typed configuration and is
 /// designed for both humans and tooling:
 ///
-/// - `doctor()` and `doctor_json()` summarize a load at a high level
+/// - `doctor()` and `doctor_report()` summarize a load at a high level
 /// - `explain()` shows how one path was resolved
-/// - `audit_report()` and `audit_json()` provide a machine-readable trace for
-///   every resolved path
+/// - `audit_report()` provides a serializable trace for every resolved path
 ///
 /// The report stores only a redacted snapshot. Its `Debug` output and public
 /// accessors therefore cannot expose the raw final configuration document.

@@ -44,27 +44,14 @@ pub struct DoctorReport {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-/// Structured audit details for a single resolved path.
-pub struct TraceAudit {
-    /// Full explanation for the path.
-    pub explanation: Explanation,
-    /// Most recent source that wrote the path, when known.
-    pub last_source: Option<SourceTrace>,
-    /// Number of recorded resolution steps for the path.
-    pub step_count: usize,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 /// Machine-readable audit payload including traces for every resolved path.
 pub struct AuditReport {
     /// Stable schema version for external consumers.
     pub format_version: u32,
-    /// Aggregate counts for this report.
-    pub summary: ReportSummary,
     /// Summary doctor payload.
     pub doctor: DoctorReport,
     /// Structured path explanations keyed by normalized path.
-    pub traces: BTreeMap<String, TraceAudit>,
+    pub traces: BTreeMap<String, Explanation>,
 }
 
 #[cfg(feature = "schema")]
@@ -73,8 +60,6 @@ pub struct AuditReport {
 pub struct ExportBundleReport {
     /// Stable bundle version for external consumers.
     pub format_version: u32,
-    /// Operational doctor summary for the loaded configuration.
-    pub doctor: DoctorReport,
     /// Full audit payload for the loaded configuration.
     pub audit: AuditReport,
     /// Versioned env docs export.

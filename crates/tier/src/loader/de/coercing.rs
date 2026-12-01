@@ -4,4 +4,4 @@ mod model;
 mod scalar;
 mod unexpected;
 
-pub(in crate::loader) use self::model::CoercingDeserializer;
+pub(super) use self::model::{DeserializationContext, UnknownFieldPaths};

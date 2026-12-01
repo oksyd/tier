@@ -23,26 +23,6 @@ pub(super) fn render_toml_comments(
     }
 }
 
-pub(super) fn render_toml_array_table_item_comments(
-    path: &str,
-    explicit_array_segments: &BTreeSet<usize>,
-    metadata: &ConfigMetadata,
-    output: &mut String,
-) {
-    for field in toml_comment_fields(path, explicit_array_segments, metadata) {
-        for line in toml_comment_doc_lines(field) {
-            output.push_str("# ");
-            output.push_str(&line);
-            output.push('\n');
-        }
-    }
-    for line in toml_effective_comment_lines(path, explicit_array_segments, metadata) {
-        output.push_str("# ");
-        output.push_str(&line);
-        output.push('\n');
-    }
-}
-
 pub(super) fn render_toml_inline_array_item_comments(
     path: &str,
     explicit_array_segments: &BTreeSet<usize>,
@@ -55,17 +35,18 @@ pub(super) fn render_toml_inline_array_item_comments(
         if !field_parent_intent_matches(field, path, explicit_array_segments) {
             continue;
         }
-        let Some(segments) = path_child_segments(&field.path, path) else {
+        let Some(mut segments) = path_child_segments(&field.path, path) else {
             continue;
         };
-        if segments.as_slice() == ["*"] {
+        let Some(first) = segments.next() else {
+            continue;
+        };
+        if first == "*" && segments.clone().next().is_none() {
             wildcard = Some(field);
             continue;
         }
-        if segments.is_empty() {
-            continue;
-        }
-        if let Some(segments) = parse_toml_comment_segments(&segments) {
+        if let Some(segments) = parse_toml_comment_segments(std::iter::once(first).chain(segments))
+        {
             indexed.insert(segments, field);
         }
     }
@@ -107,11 +88,12 @@ enum TomlArrayCommentSegment {
     Index(usize),
 }
 
-fn parse_toml_comment_segments(segments: &[&str]) -> Option<Vec<TomlArrayCommentSegment>> {
+fn parse_toml_comment_segments<'a>(
+    segments: impl Iterator<Item = &'a str>,
+) -> Option<Vec<TomlArrayCommentSegment>> {
     segments
-        .iter()
         .map(|segment| {
-            if *segment == "*" {
+            if segment == "*" {
                 Some(TomlArrayCommentSegment::Wildcard)
             } else {
                 parse_array_index_segment(segment)
@@ -214,12 +196,12 @@ fn field_parent_intent_matches(
     path: &str,
     explicit_array_segments: &BTreeSet<usize>,
 ) -> bool {
-    let parent_len = path_segments(path).len();
+    let query_segments = path_segments(path);
+    let parent_len = query_segments.len();
     if parent_len == 0 {
         return true;
     }
 
-    let query_segments = path_segments(path);
     let field_segments = path_segments(&field.path);
     field
         .path_explicit_array_segments

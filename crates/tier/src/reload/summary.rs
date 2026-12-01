@@ -1,7 +1,7 @@
 use serde_json::Value;
 
-use crate::path::{collect_diff_paths, parse_array_index_segment};
-use crate::value::values_equal;
+use crate::LoadedConfig;
+use crate::path::{collect_diff_paths, get_value_at_path, redact_value_tracking};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 /// A single redacted configuration change observed during reload.
@@ -35,24 +35,35 @@ impl ReloadSummary {
     }
 }
 
-pub(super) fn build_reload_summary(
-    before_raw: &Value,
-    after_raw: &Value,
-    before_redacted: &Value,
-    after_redacted: &Value,
+pub(super) fn build_reload_summary<T>(
+    before: &LoadedConfig<T>,
+    after: &LoadedConfig<T>,
 ) -> ReloadSummary {
     let mut changed_paths = Vec::new();
-    collect_diff_paths(before_raw, after_raw, "", &mut changed_paths);
+    collect_diff_paths(
+        before.raw_final_value(),
+        after.raw_final_value(),
+        "",
+        &mut changed_paths,
+    );
     changed_paths.sort();
     changed_paths.dedup();
 
     let changes = changed_paths
         .iter()
         .map(|path| {
-            let before_value = redacted_value_at_path(before_redacted, path);
-            let after_value = redacted_value_at_path(after_redacted, path);
-            let redacted = before_value.as_ref().is_some_and(is_redacted_value)
-                || after_value.as_ref().is_some_and(is_redacted_value);
+            let mut redacted = false;
+            let mut render = |snapshot: &LoadedConfig<T>| {
+                let value = get_value_at_path(snapshot.raw_final_value(), path)?;
+                Some(redact_value_tracking(
+                    value,
+                    path,
+                    snapshot.report().secret_paths(),
+                    &mut redacted,
+                ))
+            };
+            let before_value = render(before);
+            let after_value = render(after);
             ConfigChange {
                 path: path.clone(),
                 before: before_value,
@@ -63,43 +74,9 @@ pub(super) fn build_reload_summary(
         .collect::<Vec<_>>();
 
     ReloadSummary {
-        had_changes: !values_equal(before_raw, after_raw),
+        had_changes: !changed_paths.is_empty(),
         changed_paths,
         changes,
-    }
-}
-
-fn redacted_value_at_path(value: &Value, path: &str) -> Option<Value> {
-    if path.is_empty() {
-        return Some(value.clone());
-    }
-
-    let mut current = value;
-    for segment in path.split('.') {
-        match current {
-            Value::String(text) if text == "***redacted***" => {
-                return Some(Value::String(text.clone()));
-            }
-            Value::Object(map) => {
-                current = map.get(segment)?;
-            }
-            Value::Array(values) => {
-                let index = parse_array_index_segment(segment).ok()?;
-                current = values.get(index)?;
-            }
-            _ => return None,
-        }
-    }
-
-    Some(current.clone())
-}
-
-fn is_redacted_value(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text == "***redacted***",
-        Value::Array(values) => values.iter().any(is_redacted_value),
-        Value::Object(map) => map.values().any(is_redacted_value),
-        _ => false,
     }
 }
 
@@ -110,14 +87,17 @@ mod tests {
     use super::build_reload_summary;
 
     #[test]
-    fn reload_summary_treats_numeric_values_semantically() {
+    fn reload_summary_treats_numeric_values_semantically() -> Result<(), crate::ConfigError> {
         let before = json!({ "value": 1 });
         let after = json!({ "value": 1.0 });
 
-        let summary = build_reload_summary(&before, &after, &before, &after);
+        let before = crate::ConfigLoader::new(before).load()?;
+        let after = crate::ConfigLoader::new(after).load()?;
+        let summary = build_reload_summary(&before, &after);
 
         assert!(summary.is_noop());
         assert!(summary.changed_paths.is_empty());
         assert!(summary.changes.is_empty());
+        Ok(())
     }
 }

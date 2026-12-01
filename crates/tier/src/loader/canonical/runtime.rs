@@ -118,23 +118,11 @@ pub(in crate::loader) fn canonicalize_secret_paths_against_layers(
     layers: &[Layer],
     metadata: &ConfigMetadata,
 ) -> Result<BTreeSet<String>, ConfigError> {
-    canonicalize_secret_paths_for_values(
-        secret_paths,
-        std::iter::once(defaults_value).chain(layers.iter().map(|layer| &layer.value)),
-        metadata,
-    )
-}
-
-fn canonicalize_secret_paths_for_values<'a>(
-    secret_paths: &BTreeSet<SecretPathSpec>,
-    values: impl IntoIterator<Item = &'a Value>,
-    metadata: &ConfigMetadata,
-) -> Result<BTreeSet<String>, ConfigError> {
     if secret_paths.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let values: Vec<_> = values
-        .into_iter()
+    let values: Vec<_> = std::iter::once(defaults_value)
+        .chain(layers.iter().map(|layer| &layer.value))
         .map(|value| {
             let mut paths = Vec::new();
             crate::path::collect_paths(value, "", &mut paths);
@@ -146,25 +134,19 @@ fn canonicalize_secret_paths_for_values<'a>(
         let mut matched = false;
         let mut error = None;
         for (value, present) in &values {
-            match canonicalize_secret_path_specs_against_value(
-                &BTreeSet::from([spec.clone()]),
-                value,
-                metadata,
-            ) {
-                Ok(paths) => {
-                    for path in paths {
-                        if !matched {
-                            matched = present.iter().any(|candidate| {
-                                crate::path::path_starts_with_pattern(candidate, path.path())
-                                    || (crate::path::path_overlaps_pattern(candidate, path.path())
-                                        && matches!(
-                                            crate::path::get_value_at_path(value, candidate),
-                                            Some(Value::Array(_))
-                                        ))
-                            });
-                        }
-                        result.insert(path.into_path());
+            match canonicalize_secret_path_against_value(spec, value, metadata) {
+                Ok(path) => {
+                    if !matched {
+                        matched = present.iter().any(|candidate| {
+                            crate::path::path_starts_with_pattern(candidate, &path)
+                                || (crate::path::path_overlaps_pattern(candidate, &path)
+                                    && matches!(
+                                        crate::path::get_value_at_path(value, candidate),
+                                        Some(Value::Array(_))
+                                    ))
+                        });
                     }
+                    result.insert(path);
                 }
                 Err(invalid) => {
                     error.get_or_insert(invalid);
@@ -181,44 +163,23 @@ fn canonicalize_secret_paths_for_values<'a>(
     Ok(result)
 }
 
-pub(in crate::loader) fn canonicalize_secret_paths_against_value(
-    secret_paths: &BTreeSet<SecretPathSpec>,
+pub(in crate::loader) fn canonicalize_secret_path_against_value(
+    spec: &SecretPathSpec,
     value: &Value,
     metadata: &ConfigMetadata,
-) -> Result<BTreeSet<String>, ConfigError> {
-    Ok(
-        canonicalize_secret_path_specs_against_value(secret_paths, value, metadata)?
-            .into_iter()
-            .map(SecretPathSpec::into_path)
-            .collect(),
+) -> Result<String, ConfigError> {
+    let runtime = try_canonicalize_runtime_path_with_explicit_arrays(
+        value,
+        spec.path(),
+        spec.explicit_array_segments(),
     )
-}
-
-fn canonicalize_secret_path_specs_against_value(
-    secret_paths: &BTreeSet<SecretPathSpec>,
-    value: &Value,
-    metadata: &ConfigMetadata,
-) -> Result<BTreeSet<SecretPathSpec>, ConfigError> {
-    let mut canonicalized = BTreeSet::new();
-    for spec in secret_paths {
-        let runtime = try_canonicalize_runtime_path_with_explicit_arrays(
-            value,
-            spec.path(),
-            spec.explicit_array_segments(),
-        )
-        .map_err(|message| invalid_secret_path(spec.path(), message))?;
-        let (path, explicit_array_segments) = metadata
-            .canonicalize_alias_path_with_array_segments_for_shape(
-                &runtime,
-                spec.explicit_array_segments(),
-                Some(value),
-            )?;
-        canonicalized.insert(SecretPathSpec::from_normalized(
-            path,
-            explicit_array_segments,
-        ));
-    }
-    Ok(canonicalized)
+    .map_err(|message| invalid_secret_path(spec.path(), message))?;
+    let (path, _) = metadata.canonicalize_alias_path_with_array_segments_for_shape(
+        &runtime,
+        spec.explicit_array_segments(),
+        Some(value),
+    )?;
+    Ok(path)
 }
 
 pub(in crate::loader) fn try_canonicalize_runtime_path_across_layers_with_explicit_arrays(

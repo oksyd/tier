@@ -4,15 +4,9 @@ use serde_json::Value;
 
 use crate::path::{ExternalPathSegment, normalize_path, parse_array_index_segment};
 
-enum PatchShape<'a> {
-    Value(&'a Value),
-    Object,
-    Array,
-}
-
 pub(super) fn parse_patch_path(path: &str) -> Result<(Vec<String>, BTreeSet<usize>), String> {
     let mut explicit_array_segments = BTreeSet::new();
-    let segments = crate::path::parse_external_path(path)?
+    let segments: Vec<_> = crate::path::parse_external_path(path)?
         .into_iter()
         .enumerate()
         .map(|(index, segment)| {
@@ -23,110 +17,54 @@ pub(super) fn parse_patch_path(path: &str) -> Result<(Vec<String>, BTreeSet<usiz
         })
         .collect();
 
+    if segments.is_empty() {
+        return Err("configuration path cannot be empty".to_owned());
+    }
     Ok((segments, explicit_array_segments))
 }
 
 pub(super) fn canonicalize_patch_path(
-    root: &Value,
-    segments: &[String],
+    base: &Value,
+    layer: &Value,
+    segments: &mut [String],
     explicit_array_segments: &BTreeSet<usize>,
-) -> Result<(Vec<String>, BTreeSet<usize>), String> {
-    let mut canonical = Vec::with_capacity(segments.len());
+) -> Result<BTreeSet<usize>, String> {
     let mut array_segments = BTreeSet::new();
-    let mut current = PatchShape::Value(root);
-    let mut index = 0;
-
-    while index < segments.len() {
-        let segment = &segments[index];
-        let is_last = index + 1 == segments.len();
-        let next_is_explicit_array = !is_last && explicit_array_segments.contains(&(index + 1));
-
-        match current {
-            PatchShape::Value(Value::Object(map)) => {
-                canonical.push(segment.clone());
-                current = if is_last {
-                    PatchShape::Object
-                } else if let Some(next) = map.get(segment) {
-                    object_child_patch_shape(next, next_is_explicit_array, &segments[index + 1])?
-                } else if next_is_explicit_array {
-                    PatchShape::Array
-                } else {
-                    PatchShape::Object
-                };
+    let mut base = Some(base);
+    let mut written = Some(layer);
+    for (depth, segment) in segments.iter_mut().enumerate() {
+        let explicit = explicit_array_segments.contains(&depth);
+        // Unwritten positions in a sparse layer are null placeholders. Consult
+        // the underlying value for those positions, including an actual null.
+        let container = written.filter(|value| !value.is_null()).or(base);
+        let is_array = match container {
+            Some(Value::Array(_)) => true,
+            Some(Value::Object(map)) if explicit && !map.is_empty() => {
+                return Err(format!(
+                    "path segment {segment} uses array syntax at an object"
+                ));
             }
-            PatchShape::Value(Value::Array(values)) => {
-                let array_index = parse_array_index_segment(segment).map_err(|message| {
-                    format!("array path segment `{segment}` is invalid at this position: {message}")
-                })?;
-                canonical.push(array_index.to_string());
-                array_segments.insert(index);
-                current = if is_last {
-                    PatchShape::Array
-                } else if let Some(next) = values.get(array_index) {
-                    object_or_array_patch_shape(next, next_is_explicit_array, &segments[index + 1])?
-                } else if next_is_explicit_array {
-                    PatchShape::Array
-                } else {
-                    PatchShape::Object
-                };
+            None | Some(Value::Object(_)) => explicit,
+            Some(_) => {
+                return Err(format!(
+                    "path segment {segment} conflicts with an existing non-container value"
+                ));
             }
-            PatchShape::Value(_) => {
-                canonical.extend(segments[index..].iter().cloned());
-                break;
-            }
-            PatchShape::Object => {
-                canonical.push(segment.clone());
-                current = if is_last {
-                    PatchShape::Object
-                } else if next_is_explicit_array {
-                    PatchShape::Array
-                } else {
-                    PatchShape::Object
-                };
-            }
-            PatchShape::Array => {
-                let array_index = parse_array_index_segment(segment).map_err(|message| {
-                    format!("array path segment `{segment}` is invalid at this position: {message}")
-                })?;
-                canonical.push(array_index.to_string());
-                array_segments.insert(index);
-                current = if is_last || next_is_explicit_array {
-                    PatchShape::Array
-                } else {
-                    PatchShape::Object
-                };
-            }
+        };
+        if is_array {
+            let index = parse_array_index_segment(segment).map_err(|message| {
+                format!("array path segment `{segment}` is invalid at this position: {message}")
+            })?;
+            array_segments.insert(depth);
+            *segment = index.to_string();
+            base = base.and_then(|value| value.get(index));
+            written = written.and_then(|value| value.get(index));
+        } else {
+            base = base.and_then(|value| value.get(segment.as_str()));
+            written = written.and_then(|value| value.get(segment.as_str()));
         }
-
-        index += 1;
     }
-
-    Ok((canonical, array_segments))
-}
-
-fn object_child_patch_shape<'a>(
-    child: &'a Value,
-    next_is_explicit_array: bool,
-    next_segment: &str,
-) -> Result<PatchShape<'a>, String> {
-    match child {
-        Value::Object(map) if map.is_empty() && next_is_explicit_array => Ok(PatchShape::Array),
-        Value::Object(_) if next_is_explicit_array => Err(format!(
-            "path segment {next_segment} uses array syntax after an object segment"
-        )),
-        _ => Ok(PatchShape::Value(child)),
-    }
-}
-
-fn object_or_array_patch_shape<'a>(
-    child: &'a Value,
-    next_is_explicit_array: bool,
-    next_segment: &str,
-) -> Result<PatchShape<'a>, String> {
-    match child {
-        Value::Object(_) => object_child_patch_shape(child, next_is_explicit_array, next_segment),
-        _ => Ok(PatchShape::Value(child)),
-    }
+    Ok(array_segments)
 }
 
 pub(super) fn patch_indexed_array_container_paths(

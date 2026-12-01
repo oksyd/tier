@@ -1,10 +1,9 @@
-use std::sync::Arc;
-
 use serde_json::Value;
 
 use crate::EnvDecoder;
 
 use super::super::ConfigLoader;
+use super::super::env_decoder::RegisteredEnvDecoder;
 
 impl<T> ConfigLoader<T> {
     /// Registers a built-in environment decoder for a configuration path.
@@ -12,6 +11,10 @@ impl<T> ConfigLoader<T> {
     /// This is useful for operational formats such as comma-separated lists or
     /// `key=value` maps that are common in environment variables but awkward to
     /// express as JSON.
+    ///
+    /// Built-in and custom registrations share one path registry. Registering
+    /// the same path again replaces its decoder. Exact paths take precedence
+    /// over matching wildcard paths regardless of decoder kind.
     ///
     /// # Examples
     ///
@@ -47,7 +50,9 @@ impl<T> ConfigLoader<T> {
     #[must_use]
     pub fn env_decoder(mut self, path: impl Into<String>, decoder: EnvDecoder) -> Self {
         let path = path.into();
-        self.env_decoders.insert(path, decoder);
+        self.options
+            .env_decoders
+            .insert(path, RegisteredEnvDecoder::BuiltIn(decoder));
         self
     }
 
@@ -55,6 +60,8 @@ impl<T> ConfigLoader<T> {
     ///
     /// This keeps application-specific env parsing inside `tier` without
     /// requiring pre-normalization before building an [`EnvSource`](crate::EnvSource).
+    ///
+    /// Uses the same replacement and path-specificity rules as [`Self::env_decoder`].
     ///
     /// # Examples
     ///
@@ -92,7 +99,9 @@ impl<T> ConfigLoader<T> {
         F: Fn(&str) -> Result<Value, String> + Send + Sync + 'static,
     {
         let path = path.into();
-        self.custom_env_decoders.insert(path, Arc::new(decoder));
+        self.options
+            .env_decoders
+            .insert(path, RegisteredEnvDecoder::Custom(Box::new(decoder)));
         self
     }
 }

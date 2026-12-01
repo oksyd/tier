@@ -29,6 +29,11 @@ use self::merge::merge_example_value;
 use self::numeric::{fallback_integer_example, fallback_number_example};
 pub(crate) use self::object::dynamic_object_placeholder_for_schema;
 
+pub(crate) fn config_example_from_schema(schema: &Value) -> Value {
+    build_example_value(schema, schema, &mut BTreeSet::new(), None)
+        .unwrap_or(Value::Object(Default::default()))
+}
+
 pub(super) fn build_example_value(
     schema: &Value,
     root: &Value,

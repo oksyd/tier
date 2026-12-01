@@ -7,30 +7,21 @@ use crate::EnvDecoder;
 use super::delimited::{parse_csv_fields, parse_key_value_fields};
 use super::string_paths::collect_string_leaf_suffixes;
 use super::{ParsedOverride, parse_override_value};
-use crate::loader::CustomEnvDecoder;
+use crate::loader::env_decoder::RegisteredEnvDecoder;
 
 pub(in crate::loader) fn parse_env_override_value(
     raw: &str,
-    decoder: Option<EnvDecoder>,
-    custom_decoder: Option<&CustomEnvDecoder>,
+    decoder: Option<&RegisteredEnvDecoder>,
 ) -> Result<ParsedOverride, String> {
-    match (custom_decoder, decoder) {
-        (Some(custom_decoder), _) => {
-            let value = custom_decoder(raw)?;
-            Ok(ParsedOverride {
-                string_coercion_suffixes: collect_string_leaf_suffixes(&value, ""),
-                value,
-            })
-        }
-        (None, Some(decoder)) => {
-            let value = decode_env_override_value(raw, decoder)?;
-            Ok(ParsedOverride {
-                string_coercion_suffixes: collect_string_leaf_suffixes(&value, ""),
-                value,
-            })
-        }
-        (None, None) => parse_override_value(raw),
-    }
+    let value = match decoder {
+        Some(RegisteredEnvDecoder::Custom(decoder)) => decoder(raw)?,
+        Some(RegisteredEnvDecoder::BuiltIn(decoder)) => decode_env_override_value(raw, *decoder)?,
+        None => return parse_override_value(raw),
+    };
+    Ok(ParsedOverride {
+        string_coercion_suffixes: collect_string_leaf_suffixes(&value, ""),
+        value,
+    })
 }
 
 fn decode_env_override_value(raw: &str, decoder: EnvDecoder) -> Result<Value, String> {

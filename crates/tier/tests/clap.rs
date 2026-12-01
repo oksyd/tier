@@ -95,6 +95,55 @@ fn clap_cli_parses_and_applies_loader_overrides() {
     assert!(!output.contains("clap-secret"));
 }
 
+#[cfg(feature = "toml")]
+#[test]
+fn parsed_cli_options_keep_native_file_order_and_override_loader_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let loader_file = directory.path().join("loader.toml");
+    let cli_file = directory.path().join("cli-prod.toml");
+    let cli_template = directory.path().join("cli-{profile}.toml");
+    std::fs::write(&loader_file, "[server]\nport = 4000\n").unwrap();
+    std::fs::write(&cli_file, "[server]\nport = 5000\n").unwrap();
+    let cli = AppCli::parse_from([
+        std::ffi::OsString::from("app"),
+        "--config".into(),
+        cli_template.into_os_string(),
+        "--profile".into(),
+        "prod".into(),
+    ]);
+    // CLI files remain after loader files even when the loader file is added
+    // after applying the parsed flags.
+    let loaded = cli
+        .config
+        .apply(ConfigLoader::new(CliConfig::default()).profile("dev"))
+        .file(&loader_file)
+        .load()
+        .unwrap();
+    assert_eq!(loaded.server.port, 5000);
+    let explanation = loaded.report().explain("server.port").unwrap();
+    assert_eq!(explanation.steps.len(), 3);
+    assert!(explanation.steps[1].source.name.ends_with("loader.toml"));
+    assert!(explanation.steps[2].source.name.ends_with("cli-prod.toml"));
+}
+
+#[test]
+fn parsed_cli_assignments_keep_loader_errors_and_redacted_provenance() {
+    let assignment = "db.password=[private-secret";
+    let cli = AppCli::parse_from(["app", "--set", assignment]);
+    let error = cli
+        .config
+        .apply(ConfigLoader::new(CliConfig::default()))
+        .load()
+        .unwrap_err();
+    let raw_error = ConfigLoader::new(CliConfig::default())
+        .args(tier::ArgsSource::from_args(["app", "--set", assignment]))
+        .load()
+        .unwrap_err();
+    assert!(matches!(error, tier::ConfigError::InvalidArg { .. }));
+    assert_eq!(error.to_string(), raw_error.to_string());
+    assert!(!format!("{error:?}").contains("private-secret"));
+}
+
 #[test]
 fn clap_cli_help_keeps_tier_docs_out_of_runtime_help() {
     let help = AppCli::command().render_long_help().to_string();

@@ -31,8 +31,4 @@ impl SecretPathSpec {
     pub(in crate::loader) fn explicit_array_segments(&self) -> &BTreeSet<usize> {
         &self.explicit_array_segments
     }
-
-    pub(in crate::loader) fn into_path(self) -> String {
-        self.path
-    }
 }
