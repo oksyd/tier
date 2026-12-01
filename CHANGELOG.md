@@ -1,8 +1,17 @@
+## [0.1.22] - 2026-12-01
+
+### 🚀 Features
+
+- Simplify loader, watcher and report APIs
 ## [0.1.21] - 2026-09-22
 
 ### 🚀 Features
 
 - Render schema commands before loading configuration
+
+### ⚙️ Miscellaneous Tasks
+
+- Release version 0.1.21
 ## [0.1.20] - 2026-09-07
 
 ### 🐛 Bug Fixes
