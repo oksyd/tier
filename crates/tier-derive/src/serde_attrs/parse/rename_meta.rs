@@ -52,13 +52,21 @@ pub(super) fn parse_rename_meta(
     meta: syn::meta::ParseNestedMeta<'_>,
     serialize: &mut Option<String>,
     deserialize: &mut Option<String>,
+    aliases: &mut Vec<String>,
 ) -> syn::Result<()> {
+    // For fields and variants Serde keeps the first input name as canonical.
+    let mut add_input = |name| {
+        if deserialize.is_some() {
+            aliases.push(name);
+        } else {
+            *deserialize = Some(name);
+        }
+    };
     if meta.input.peek(syn::Token![=]) {
         reject_duplicate_option(serialize, &meta, "serde attribute `rename`")?;
-        reject_duplicate_option(deserialize, &meta, "serde attribute `rename`")?;
         let value = parse_string_value(meta)?;
         *serialize = Some(value.clone());
-        *deserialize = Some(value);
+        add_input(value);
         return Ok(());
     }
 
@@ -73,12 +81,7 @@ pub(super) fn parse_rename_meta(
             return Ok(());
         }
         if nested.path.is_ident("deserialize") {
-            reject_duplicate_option(
-                deserialize,
-                &nested,
-                "serde attribute `rename(deserialize = ...)`",
-            )?;
-            *deserialize = Some(parse_string_value(nested)?);
+            add_input(parse_string_value(nested)?);
             return Ok(());
         }
         Err(nested.error("unsupported serde rename option"))

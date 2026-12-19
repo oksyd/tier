@@ -2,11 +2,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use crate::error::ConfigError;
+use crate::path::normalize_external_path_with_explicit_arrays;
 
 use super::file::FileSource;
-use super::overrides::ParsedOverride;
-use super::overrides::parse_override_value;
-use super::path::try_normalize_external_path_with_explicit_arrays;
+use super::overrides::{ParsedOverride, parse_override_value};
 
 mod claim;
 pub(super) mod layer;
@@ -17,6 +16,7 @@ pub(super) mod layer;
 /// `ArgsSource` parses the same `--config`, `--profile`, and `--set key=value`
 /// flags that `tier` accepts through its reusable `clap` integration.
 /// Parsing stops at `--`, leaving subsequent arguments to the application.
+/// Use the inline form (such as `--config=--local.toml`) for values starting with `--`.
 ///
 /// # Examples
 ///
@@ -46,7 +46,7 @@ pub struct ArgsSource {
     args: ArgsInput,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum ArgsInput {
     Process,
     Explicit(Vec<OsString>),
@@ -56,6 +56,26 @@ enum ArgsInput {
         profile: Option<String>,
         assignments: Vec<String>,
     },
+}
+
+impl std::fmt::Debug for ArgsInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Process => f.write_str("Process"),
+            Self::Explicit(args) => f
+                .debug_struct("Explicit")
+                .field("count", &args.len())
+                .finish(),
+            #[cfg(feature = "clap")]
+            Self::Options {
+                files, assignments, ..
+            } => f
+                .debug_struct("Options")
+                .field("file_count", &files.len())
+                .field("assignment_count", &assignments.len())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl ArgsSource {
@@ -74,13 +94,7 @@ impl ArgsSource {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self {
-            args: ArgsInput::Explicit(
-                iter.into_iter()
-                    .map(|arg| OsString::from(arg.into()))
-                    .collect(),
-            ),
-        }
+        Self::from_os_args(iter.into_iter().map(Into::<String>::into))
     }
 
     /// Creates an argument source from potentially non-Unicode platform arguments.
@@ -115,6 +129,7 @@ impl ArgsSource {
     }
 }
 
+#[derive(Default)]
 pub(super) struct ParsedArgs {
     pub(super) profile: Option<String>,
     pub(super) files: Vec<FileSource>,
@@ -130,79 +145,67 @@ pub(super) struct ParsedArgOverride {
 }
 
 pub(super) fn parse_args(source: ArgsSource) -> Result<ParsedArgs, ConfigError> {
-    let args = match source.args {
-        ArgsInput::Process => std::env::args_os().collect(),
-        ArgsInput::Explicit(args) => args,
+    match source.args {
+        ArgsInput::Process => parse_argv(std::env::args_os().enumerate().skip(1)),
+        ArgsInput::Explicit(args) => parse_argv(args.into_iter().enumerate()),
         #[cfg(feature = "clap")]
         ArgsInput::Options {
             files,
             profile,
             assignments,
-        } => {
-            return Ok(ParsedArgs {
-                files,
-                profile,
-                overrides: assignments
-                    .iter()
-                    .map(|assignment| parse_set_override(assignment))
-                    .collect::<Result<_, _>>()?,
-            });
-        }
-    };
-    let mut args = args.into_iter().enumerate();
-    let mut files = Vec::new();
-    let mut profile = None;
-    let mut overrides = Vec::new();
+        } => Ok(ParsedArgs {
+            files,
+            profile,
+            overrides: assignments
+                .iter()
+                .map(|assignment| parse_set_override(assignment))
+                .collect::<Result<_, _>>()?,
+        }),
+    }
+}
 
+fn parse_argv(
+    mut args: impl Iterator<Item = (usize, OsString)>,
+) -> Result<ParsedArgs, ConfigError> {
+    let mut parsed = ParsedArgs::default();
     while let Some((index, arg)) = args.next() {
         if let Some(path) = inline_config_path(&arg) {
-            files.push(FileSource::new(path));
+            parsed.files.push(FileSource::new(path));
             continue;
         }
         let arg = arg
-            .into_string()
-            .map_err(|_| ConfigError::NonUnicodeArgument { index })?;
-        if arg == "--" {
-            break;
+            .to_str()
+            .ok_or(ConfigError::NonUnicodeArgument { index })?;
+        match arg {
+            "--" => break,
+            "--config" | "--profile" | "--set" => {
+                let (index, value) = args
+                    .next()
+                    .filter(|(_, value)| !value.as_encoded_bytes().starts_with(b"--"))
+                    .ok_or_else(|| ConfigError::MissingArgValue {
+                        flag: arg.to_owned(),
+                    })?;
+                if arg == "--config" {
+                    parsed.files.push(FileSource::new(value));
+                    continue;
+                }
+                let value = value
+                    .into_string()
+                    .map_err(|_| ConfigError::NonUnicodeArgument { index })?;
+                if arg == "--profile" {
+                    parsed.profile = Some(value);
+                } else {
+                    parsed.overrides.push(parse_set_override(&value)?);
+                }
+            }
+            _ => match arg.split_once('=') {
+                Some(("--profile", value)) => parsed.profile = Some(value.to_owned()),
+                Some(("--set", value)) => parsed.overrides.push(parse_set_override(value)?),
+                _ => {}
+            },
         }
-        if arg == "--config" {
-            let (_, value) = args.next().ok_or_else(|| ConfigError::MissingArgValue {
-                flag: "--config".to_owned(),
-            })?;
-            files.push(FileSource::new(std::path::PathBuf::from(value)));
-            continue;
-        }
-
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            profile = Some(value.to_owned());
-            continue;
-        }
-
-        if arg == "--profile" {
-            profile = Some(next_string_arg(&mut args, "--profile")?);
-            continue;
-        }
-
-        let set_value = if let Some(value) = arg.strip_prefix("--set=") {
-            Some(value.to_owned())
-        } else if arg == "--set" {
-            Some(next_string_arg(&mut args, "--set")?)
-        } else {
-            None
-        };
-
-        let Some(set_value) = set_value else {
-            continue;
-        };
-
-        overrides.push(parse_set_override(&set_value)?);
     }
-
-    Ok(ParsedArgs {
-        profile,
-        files,
-        overrides,
-    })
+    Ok(parsed)
 }
 
 fn inline_config_path(arg: &OsStr) -> Option<PathBuf> {
@@ -236,12 +239,10 @@ fn parse_set_override(assignment: &str) -> Result<ParsedArgOverride, ConfigError
                 arg: "--set".to_owned(),
                 message: "expected key=value".to_owned(),
             })?;
-    let (path, explicit_array_segments) =
-        try_normalize_external_path_with_explicit_arrays(raw_path).map_err(|message| {
-            ConfigError::InvalidArg {
-                arg: format!("--set {raw_path}"),
-                message,
-            }
+    let (path, explicit_array_segments) = normalize_external_path_with_explicit_arrays(raw_path)
+        .map_err(|message| ConfigError::InvalidArg {
+            arg: format!("--set {raw_path}"),
+            message,
         })?;
     if path.is_empty() {
         return Err(ConfigError::InvalidArg {
@@ -263,16 +264,4 @@ fn parse_set_override(assignment: &str) -> Result<ParsedArgOverride, ConfigError
         explicit_array_segments,
         parsed,
     })
-}
-
-fn next_string_arg(
-    args: &mut impl Iterator<Item = (usize, OsString)>,
-    flag: &str,
-) -> Result<String, ConfigError> {
-    let (index, value) = args.next().ok_or_else(|| ConfigError::MissingArgValue {
-        flag: flag.to_owned(),
-    })?;
-    value
-        .into_string()
-        .map_err(|_| ConfigError::NonUnicodeArgument { index })
 }

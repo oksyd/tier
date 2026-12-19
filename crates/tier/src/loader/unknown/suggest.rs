@@ -1,131 +1,40 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
-
-use crate::error::UnknownField;
-use crate::loader::SourceTrace;
-use crate::loader::path::normalize_external_path;
-use crate::report::ConfigReport;
-
-pub(in crate::loader) fn merge_suggestion_paths(
-    base: &BTreeMap<String, String>,
-    known_paths: &BTreeSet<String>,
-) -> BTreeMap<String, String> {
-    let mut merged = base.clone();
-    for path in known_paths {
-        merged.entry(path.clone()).or_insert_with(|| path.clone());
-    }
-    merged
-}
-
-pub(in crate::loader) fn unknown_fields_from_paths(
-    paths: Vec<String>,
-    suggestion_paths: &BTreeMap<String, String>,
-    report: &ConfigReport,
-) -> Vec<UnknownField> {
-    paths
-        .into_iter()
-        .map(|path| normalize_external_path(&path))
-        .filter(|path| !suggestion_paths.contains_key(path))
-        .map(|path| {
-            let source = find_source_for_unknown_path(report, &path);
-            let suggestion = best_path_suggestion(&path, suggestion_paths);
-            UnknownField::new(path)
-                .with_source(source)
-                .with_suggestion(suggestion)
-        })
-        .collect()
-}
-
-pub(in crate::loader) fn find_source_for_unknown_path(
-    report: &ConfigReport,
-    path: &str,
-) -> Option<SourceTrace> {
-    let mut current = Some(normalize_external_path(path));
-    while let Some(candidate) = current {
-        if let Some(source) = report.latest_source_for(&candidate) {
-            return Some(source);
-        }
-        current = candidate
-            .rsplit_once('.')
-            .map(|(parent, _)| parent.to_owned())
-            .filter(|parent| !parent.is_empty());
-    }
-    None
-}
+use std::collections::BTreeMap;
 
 pub(in crate::loader) fn best_path_suggestion(
     path: &str,
-    suggestion_paths: &BTreeMap<String, String>,
+    suggestion_paths: &BTreeMap<&str, &str>,
 ) -> Option<String> {
-    if suggestion_paths.is_empty() {
-        return None;
+    let (parent, leaf) = split_leaf(path);
+    let candidates = suggestion_paths
+        .iter()
+        .filter_map(|(candidate, canonical)| {
+            let destination = materialize_pattern_for_path(canonical, path);
+            // A wildcard can expand to the rejected spelling itself.
+            (destination != path)
+                .then(|| (materialize_pattern_for_path(candidate, path), destination))
+        });
+
+    let sibling = candidates
+        .clone()
+        .filter_map(|(candidate, destination)| {
+            let (candidate_parent, candidate_leaf) = split_leaf(&candidate);
+            (candidate_parent == parent).then(|| (levenshtein(leaf, candidate_leaf), destination))
+        })
+        .min_by_key(|(distance, _)| *distance);
+    if let Some((0..=3, suggestion)) = sibling {
+        return Some(suggestion.into_owned());
     }
 
-    let normalized = normalize_external_path(path);
-    if let Some(suggestion) = best_sibling_path_suggestion(&normalized, suggestion_paths) {
-        return Some(suggestion);
-    }
-
-    best_global_path_suggestion(&normalized, suggestion_paths)
+    let (distance, suggestion) = candidates
+        .map(|(candidate, destination)| (levenshtein(path, &candidate), destination))
+        .min_by_key(|(distance, _)| *distance)?;
+    let max_len = path.chars().count().max(suggestion.chars().count());
+    (distance <= (max_len / 3).max(2)).then(|| suggestion.into_owned())
 }
 
-fn best_sibling_path_suggestion(
-    normalized: &str,
-    suggestion_paths: &BTreeMap<String, String>,
-) -> Option<String> {
-    let (parent, leaf) = normalized
-        .rsplit_once('.')
-        .map_or(("", normalized), |(parent, leaf)| (parent, leaf));
-
-    let mut best = None;
-    for (candidate, canonical) in suggestion_paths {
-        let display_candidate = materialize_pattern_for_path(candidate, normalized);
-        let (candidate_parent, candidate_leaf) = display_candidate
-            .rsplit_once('.')
-            .map_or(("", display_candidate.as_ref()), |(parent, leaf)| {
-                (parent, leaf)
-            });
-        if candidate_parent != parent {
-            continue;
-        }
-
-        record_better_suggestion(&mut best, levenshtein(leaf, candidate_leaf), canonical);
-    }
-
-    best.and_then(|(distance, canonical)| {
-        (distance <= 3).then(|| materialize_pattern_for_path(canonical, normalized).into_owned())
-    })
-}
-
-fn best_global_path_suggestion(
-    normalized: &str,
-    suggestion_paths: &BTreeMap<String, String>,
-) -> Option<String> {
-    let mut best = None;
-    for (candidate, canonical) in suggestion_paths {
-        let display_candidate = materialize_pattern_for_path(candidate, normalized);
-        record_better_suggestion(
-            &mut best,
-            levenshtein(normalized, &display_candidate),
-            canonical,
-        );
-    }
-
-    best.and_then(|(distance, canonical)| {
-        let suggestion = materialize_pattern_for_path(canonical, normalized);
-        let max_len = normalized.chars().count().max(suggestion.chars().count());
-        (distance <= (max_len / 3).max(2)).then(|| suggestion.into_owned())
-    })
-}
-
-fn record_better_suggestion<'a>(
-    best: &mut Option<(usize, &'a str)>,
-    distance: usize,
-    candidate: &'a str,
-) {
-    if best.is_none_or(|(best_distance, _)| distance < best_distance) {
-        *best = Some((distance, candidate));
-    }
+fn split_leaf(path: &str) -> (&str, &str) {
+    path.rsplit_once('.').unwrap_or(("", path))
 }
 
 fn materialize_pattern_for_path<'a>(pattern: &'a str, actual_path: &str) -> Cow<'a, str> {
@@ -188,9 +97,9 @@ mod tests {
 
     #[test]
     fn unrelated_unicode_paths_do_not_receive_global_suggestions() {
-        let candidates = BTreeMap::from([("乙乙.乙乙".to_owned(), "乙乙.乙乙".to_owned())]);
+        let candidates = BTreeMap::from([("乙乙.乙乙", "乙乙.乙乙")]);
         assert_eq!(best_path_suggestion("甲甲.甲甲", &candidates), None);
-        let candidates = BTreeMap::from([("服务.端口".to_owned(), "服务.端口".to_owned())]);
+        let candidates = BTreeMap::from([("服务.端口", "服务.端口")]);
         assert_eq!(
             best_path_suggestion("服务.端囗", &candidates).as_deref(),
             Some("服务.端口"),
@@ -199,10 +108,7 @@ mod tests {
 
     #[test]
     fn suggestions_materialize_wildcards_in_the_selected_canonical_path() {
-        let candidates = BTreeMap::from([(
-            "services.*.port".to_owned(),
-            "services.*.listen_port".to_owned(),
-        )]);
+        let candidates = BTreeMap::from([("services.*.port", "services.*.listen_port")]);
         assert_eq!(
             best_path_suggestion("services.edge.prt", &candidates).as_deref(),
             Some("services.edge.listen_port"),

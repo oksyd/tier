@@ -21,7 +21,8 @@ pub enum EnvDecoder {
     /// Platform-native path list syntax such as `PATH`.
     PathList,
     /// Comma-separated `key=value` pairs such as `a=1,b=2`, with quoted entries
-    /// and quoted values supported.
+    /// and quoted values supported. Quotes preserve whitespace. Duplicate keys
+    /// are rejected.
     KeyValueMap,
     /// Whitespace-separated values such as `a b c`.
     Whitespace,

@@ -1,98 +1,62 @@
-use super::super::path::invalid_path_key_message;
+use crate::ConfigError;
+use crate::env_name::normalize_env_prefix;
 
-pub(super) struct DerivedEnvPathError {
-    pub(super) path: String,
-    pub(super) message: String,
-}
+use super::super::path::invalid_path_key_message;
 
 pub(super) fn path_for_env_var(
     key: &str,
     prefix: Option<&str>,
     separator: &str,
     lowercase_segments: bool,
-) -> Result<Option<String>, DerivedEnvPathError> {
-    let remainder = if let Some(prefix) = prefix {
-        let normalized = crate::env_name::normalize_env_prefix(prefix, separator);
-        if normalized.is_empty() {
-            key
-        } else {
-            if key == normalized {
-                return Ok(None);
-            }
-            let Some(remainder) = key.strip_prefix(&normalized) else {
-                return Ok(None);
-            };
-            let boundary = if prefix.ends_with(separator) && !separator.is_empty() {
-                PrefixBoundary::SeparatorOnly
-            } else {
-                PrefixBoundary::Flexible
-            };
-            let Some(remainder) = parse_prefixed_env_remainder(remainder, separator, boundary)
-            else {
-                return Ok(None);
-            };
-            remainder
-        }
-    } else {
-        key
-    };
-
-    if remainder.is_empty() {
+) -> Result<Option<String>, ConfigError> {
+    let Some(remainder) = strip_env_prefix(key, prefix, separator) else {
         return Ok(None);
-    }
-
-    let mut segments = Vec::new();
+    };
+    let mut path = String::with_capacity(remainder.len());
     for segment in remainder.split(separator) {
         if segment.is_empty() {
             return Ok(None);
         }
-        let segment = if lowercase_segments {
-            segment.to_ascii_lowercase()
-        } else {
-            segment.to_owned()
-        };
-        if let Some(message) = invalid_path_key_message(&segment) {
-            let mut path = segments.join(".");
-            if !path.is_empty() {
-                path.push('.');
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(segment);
+        if let Some(message) = invalid_path_key_message(segment) {
+            if lowercase_segments {
+                path.make_ascii_lowercase();
             }
-            path.push_str(&segment);
-            return Err(DerivedEnvPathError {
+            return Err(ConfigError::InvalidEnv {
+                name: key.to_owned(),
                 path,
                 message: format!(
                     "environment variable segments must not contain reserved path syntax: {message}"
                 ),
             });
         }
-        segments.push(segment);
     }
-
-    Ok(Some(segments.join(".")))
+    if lowercase_segments {
+        path.make_ascii_lowercase();
+    }
+    Ok(Some(path))
 }
 
-#[derive(Clone, Copy)]
-enum PrefixBoundary {
-    SeparatorOnly,
-    Flexible,
-}
-
-fn parse_prefixed_env_remainder<'a>(
-    remainder: &'a str,
+pub(super) fn strip_env_prefix<'a>(
+    key: &'a str,
+    prefix: Option<&str>,
     separator: &str,
-    boundary: PrefixBoundary,
 ) -> Option<&'a str> {
-    let remainder = match boundary {
-        PrefixBoundary::SeparatorOnly => remainder.strip_prefix(separator)?,
-        PrefixBoundary::Flexible => {
-            if let Some(stripped) = remainder.strip_prefix(separator) {
-                stripped
-            } else if separator == "__" {
-                remainder.strip_prefix('_')?
-            } else {
-                return None;
-            }
-        }
-    };
-
-    (!remainder.is_empty()).then_some(remainder)
+    let prefix = prefix.unwrap_or_default();
+    let normalized = normalize_env_prefix(prefix, separator);
+    if normalized.is_empty() {
+        return Some(key);
+    }
+    let suffix = key.strip_prefix(normalized)?;
+    // The default separator also accepts APP_PORT unless APP__ was requested.
+    if let Some(rest) = suffix.strip_prefix(separator) {
+        Some(rest)
+    } else if separator == "__" && !prefix.ends_with(separator) {
+        suffix.strip_prefix('_')
+    } else {
+        None
+    }
 }

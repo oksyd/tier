@@ -48,7 +48,7 @@ impl<T> ConfigLoader<T> {
                 defaults_are_typed,
                 files: Vec::new(),
                 env_sources: Vec::new(),
-                args_source: None,
+                args_sources: Vec::new(),
                 custom_layers: Vec::new(),
                 typed_arg_layers: Vec::new(),
                 metadata: ConfigMetadata::default(),
@@ -62,7 +62,6 @@ impl<T> ConfigLoader<T> {
                 env_decoders: Default::default(),
                 config_version: None,
                 migrations: Vec::new(),
-                target: std::marker::PhantomData,
             },
         }
     }

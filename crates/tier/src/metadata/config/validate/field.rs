@@ -29,57 +29,46 @@ fn validate_aliases(field: &FieldMetadata) -> Result<(), ConfigError> {
 }
 
 fn validate_root_restrictions(field: &FieldMetadata) -> Result<(), ConfigError> {
-    if field.path.is_empty() && !field.aliases.is_empty() {
-        let alias = field.aliases.first().cloned().unwrap_or_default();
+    if !field.path.is_empty() {
+        return Ok(());
+    }
+    if let Some(alias) = field.aliases.first() {
         return Err(ConfigError::MetadataInvalid {
-            path: alias,
+            path: alias.clone(),
             message: "aliases cannot rewrite the root path".to_owned(),
         });
     }
-    if field.path.is_empty() && field.merge_explicit && field.merge != crate::MergeStrategy::Replace
-    {
+    if field.merge_explicit && field.merge != crate::MergeStrategy::Replace {
         return Err(root_error(
             field,
             "merge strategies cannot target the root path",
         ));
     }
-    if field.path.is_empty() && field.allowed_sources.is_some() {
+    if field.allowed_sources.is_some() || field.denied_sources.is_some() {
         return Err(root_error(
             field,
             "source policies cannot target the root path",
         ));
     }
-    if field.path.is_empty() && field.denied_sources.is_some() {
-        return Err(root_error(
-            field,
-            "source policies cannot target the root path",
-        ));
-    }
-    if field.path.is_empty() && !field.validations.is_empty() {
+    if !field.validations.is_empty() || !field.validation_configs.is_empty() {
         return Err(root_error(
             field,
             "validation rules cannot target the root path",
         ));
     }
-    if field.path.is_empty() && !field.validation_configs.is_empty() {
-        return Err(root_error(
-            field,
-            "validation rules cannot target the root path",
-        ));
-    }
-    if field.path.is_empty() && field.secret {
+    if field.secret {
         return Err(root_error(
             field,
             "secret metadata cannot target the root path",
         ));
     }
-    if field.path.is_empty() && field.deprecated.is_some() {
+    if field.deprecated.is_some() {
         return Err(root_error(
             field,
             "deprecation metadata cannot target the root path",
         ));
     }
-    if field.path.is_empty() && field.env_decode.is_some() {
+    if field.env_decode.is_some() {
         return Err(root_error(
             field,
             "environment decoder paths cannot target the root path",
@@ -133,16 +122,15 @@ fn validate_validation_configs(
     metadata: &ConfigMetadata,
     field: &FieldMetadata,
 ) -> Result<(), ConfigError> {
+    if field.validation_configs.is_empty() {
+        return Ok(());
+    }
     let effective_rule_codes = metadata
-        .effective_field_for(&field.path)
-        .map(|field| {
-            field
-                .validations
-                .iter()
-                .map(ValidationRule::code)
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+        .matching_fields_for_path(&field.path, &|_| false)
+        .into_iter()
+        .flat_map(|field| &field.validations)
+        .map(ValidationRule::code)
+        .collect::<BTreeSet<_>>();
     for rule_code in field.validation_configs.keys() {
         if !effective_rule_codes.contains(rule_code.as_str()) {
             return Err(ConfigError::MetadataInvalid {

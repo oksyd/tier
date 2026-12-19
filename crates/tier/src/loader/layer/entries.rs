@@ -4,9 +4,13 @@ use serde_json::Value;
 
 use crate::path::join_path;
 
-use super::{Layer, SourceTrace};
+use super::{Layer, SourceTrace, array_writes};
 
 impl Layer {
+    pub(in crate::loader) fn is_indexed_patch(&self, path: &str) -> bool {
+        self.indexed_array_paths.contains(path) && !self.direct_array_paths.contains(path)
+    }
+
     /// Expand structured writes before policy checks and trace recording. Sparse
     /// array placeholders are not writes and must not inherit the parent source.
     pub(in crate::loader) fn expand_entry_traces(&mut self) {
@@ -33,13 +37,7 @@ impl Layer {
                 }
             }
             Value::Array(values) => {
-                let sparse = self.indexed_array_paths.contains(path)
-                    && !self.direct_array_paths.contains(path);
-                for (index, value) in values.iter().enumerate() {
-                    let child_path = join_path(path, &index.to_string());
-                    if sparse && !self.entries.contains_key(&child_path) {
-                        continue;
-                    }
+                for (_, child_path, value) in array_writes(Some(self), path, values) {
                     self.collect_entry_traces(value, &child_path, trace, entries);
                 }
             }

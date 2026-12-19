@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::path::join_path;
-use crate::schema::{legacy_additional_items_for_schema, resolve_schema_ref};
+use crate::schema::{
+    is_secret_schema_node, legacy_additional_items_for_schema, resolve_schema_ref, schema_branches,
+};
 
 pub(super) fn schema_secret_paths(schema: &Value) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
@@ -22,24 +24,20 @@ fn collect_secret_paths_from_schema(
         return;
     };
 
-    let is_secret = object
-        .get("x-tier-secret")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || object
-            .get("writeOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-    if is_secret && !current.is_empty() {
-        paths.insert(current.to_owned());
+    if is_secret_schema_node(object) {
+        // The root must remain an object in reports. A wildcard protects
+        // each top-level value, including keys added by later layers.
+        let path = if current.is_empty() { "*" } else { current };
+        paths.insert(path.to_owned());
+        return;
     }
 
     if let Some(reference) = object.get("$ref").and_then(Value::as_str)
         && visited_refs.insert(reference.to_owned())
-        && let Some(target) = resolve_schema_ref(root, reference)
     {
-        collect_secret_paths_from_schema(target, root, current, paths, visited_refs);
+        if let Some(target) = resolve_schema_ref(root, reference) {
+            collect_secret_paths_from_schema(target, root, current, paths, visited_refs);
+        }
         visited_refs.remove(reference);
     }
 
@@ -57,14 +55,10 @@ fn collect_secret_paths_from_schema(
         }
     }
 
-    if let Some(items) = object.get("prefixItems").and_then(Value::as_array) {
-        for (index, child) in items.iter().enumerate() {
-            let next = join_path(current, &index.to_string());
-            collect_secret_paths_from_schema(child, root, &next, paths, visited_refs);
-        }
-    }
-
-    if let Some(items) = object.get("items").and_then(Value::as_array) {
+    for items in ["prefixItems", "items"]
+        .into_iter()
+        .filter_map(|key| object.get(key)?.as_array())
+    {
         for (index, child) in items.iter().enumerate() {
             let next = join_path(current, &index.to_string());
             collect_secret_paths_from_schema(child, root, &next, paths, visited_refs);
@@ -94,12 +88,8 @@ fn collect_secret_paths_from_schema(
         collect_secret_paths_from_schema(contains, root, &next, paths, visited_refs);
     }
 
-    for keyword in ["allOf", "anyOf", "oneOf"] {
-        if let Some(array) = object.get(keyword).and_then(Value::as_array) {
-            for child in array {
-                collect_secret_paths_from_schema(child, root, current, paths, visited_refs);
-            }
-        }
+    for child in schema_branches(object) {
+        collect_secret_paths_from_schema(child, root, current, paths, visited_refs);
     }
 }
 
@@ -122,13 +112,9 @@ fn collect_value_secrets(
     let Some(object) = schema.as_object() else {
         return;
     };
-    if ["writeOnly", "x-tier-secret"]
-        .iter()
-        .any(|key| object.get(*key).and_then(Value::as_bool) == Some(true))
-    {
-        if !path.is_empty() {
-            paths.insert(path.to_owned());
-        }
+    if is_secret_schema_node(object) {
+        let path = if path.is_empty() { "*" } else { path };
+        paths.insert(path.to_owned());
         return;
     }
     if let Some(reference) = object.get("$ref").and_then(Value::as_str)
@@ -139,15 +125,18 @@ fn collect_value_secrets(
         }
         refs.remove(reference);
     }
-    for key in ["allOf", "anyOf", "oneOf"] {
-        if let Some(children) = object.get(key).and_then(Value::as_array) {
-            for child in children {
-                collect_value_secrets(child, root, value, path, paths, refs);
-            }
-        }
+    for child in schema_branches(object) {
+        collect_value_secrets(child, root, value, path, paths, refs);
     }
     match value {
         Value::Object(values) => {
+            let patterns = object
+                .get("patternProperties")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(pattern, child)| Some((regex::Regex::new(pattern).ok()?, child)))
+                .collect::<Vec<_>>();
             for (key, value) in values {
                 let next = join_path(path, key);
                 let mut matched = false;
@@ -155,19 +144,17 @@ fn collect_value_secrets(
                     matched = true;
                     collect_value_secrets(child, root, value, &next, paths, &mut BTreeSet::new());
                 }
-                if let Some(patterns) = object.get("patternProperties").and_then(Value::as_object) {
-                    for (pattern, child) in patterns {
-                        if regex::Regex::new(pattern).is_ok_and(|re| re.is_match(key)) {
-                            matched = true;
-                            collect_value_secrets(
-                                child,
-                                root,
-                                value,
-                                &next,
-                                paths,
-                                &mut BTreeSet::new(),
-                            );
-                        }
+                for (pattern, child) in &patterns {
+                    if pattern.is_match(key) {
+                        matched = true;
+                        collect_value_secrets(
+                            child,
+                            root,
+                            value,
+                            &next,
+                            paths,
+                            &mut BTreeSet::new(),
+                        );
                     }
                 }
                 if !matched && let Some(child) = object.get("additionalProperties") {
@@ -176,17 +163,17 @@ fn collect_value_secrets(
             }
         }
         Value::Array(values) => {
+            let tuple = object
+                .get("prefixItems")
+                .or_else(|| object.get("items"))
+                .and_then(Value::as_array);
+            let additional = object
+                .get("items")
+                .filter(|v| !v.is_array())
+                .or_else(|| legacy_additional_items_for_schema(object));
             for (index, value) in values.iter().enumerate() {
                 let next = join_path(path, &index.to_string());
-                let tuple = object
-                    .get("prefixItems")
-                    .or_else(|| object.get("items").filter(|v| v.is_array()));
-                let child = tuple
-                    .and_then(Value::as_array)
-                    .and_then(|items| items.get(index))
-                    .or_else(|| object.get("items").filter(|v| !v.is_array()))
-                    .or_else(|| legacy_additional_items_for_schema(object));
-                if let Some(child) = child {
+                if let Some(child) = tuple.and_then(|items| items.get(index)).or(additional) {
                     collect_value_secrets(child, root, value, &next, paths, &mut BTreeSet::new());
                 }
                 if let Some(child) = object.get("contains") {

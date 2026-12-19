@@ -25,8 +25,18 @@ pub struct ValidationError {
     /// Optional rule identifier for machine-readable consumers.
     pub rule: Option<String>,
     /// Optional expected value associated with the failed rule.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::value::deserialize_present_value"
+    )]
     pub expected: Option<Value>,
     /// Optional actual value observed during validation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::value::deserialize_present_value"
+    )]
     pub actual: Option<Value>,
     /// Optional machine-readable tags for downstream consumers.
     pub tags: Vec<String>,

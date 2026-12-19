@@ -14,20 +14,14 @@ pub(super) struct WatchTarget {
     path: PathBuf,
     kind: WatchTargetKind,
     watch_root: PathBuf,
-    recursive: bool,
 }
 
 impl WatchTarget {
     pub(super) fn matches_event_path(&self, path: &Path) -> bool {
         // A replaced ancestor invalidates filesystem subscriptions even when
         // the requested file name stays the same.
-        if self.path.starts_with(path) {
-            return true;
-        }
-        match self.kind {
-            WatchTargetKind::File => path == self.path,
-            WatchTargetKind::Directory => path == self.path || path.starts_with(&self.path),
-        }
+        self.path.starts_with(path)
+            || (self.kind == WatchTargetKind::Directory && path.starts_with(&self.path))
     }
 }
 
@@ -43,7 +37,7 @@ pub(super) fn prepare_watch_targets(paths: &[PathBuf]) -> Result<Vec<WatchTarget
     let mut directories = BTreeSet::new();
     for path in paths {
         expand_watch_path(
-            absolutize_path(path)?,
+            path.clone(),
             &mut targets,
             &mut BTreeSet::new(),
             &mut directories,
@@ -63,32 +57,35 @@ fn expand_watch_path(
     }
     let ancestors: Vec<_> = path.ancestors().collect();
     for ancestor in ancestors.into_iter().rev() {
-        if std::fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
-            // Watch the link entry through its parent, including directory links.
-            let parent = ancestor.parent().unwrap_or(ancestor);
-            let (watch_root, recursive) = watch_root_for_parent(parent)?;
-            targets.push(WatchTarget {
-                path: ancestor.file_name().map_or_else(
-                    || ancestor.to_path_buf(),
-                    |name| normalize_resolved_path(parent.to_path_buf()).join(name),
-                ),
-                kind: WatchTargetKind::File,
-                watch_root,
-                recursive,
-            });
+        let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) else {
+            continue;
+        };
+        let suffix = path.trim_prefix(ancestor);
+        let link = ancestor.is_symlink();
+        // Traversing `dir/..` requires `dir` to exist, even though the
+        // canonical target no longer contains that directory.
+        if !link && !suffix.starts_with("..") {
+            continue;
+        }
+        targets.push(WatchTarget {
+            path: normalize_resolved_path(parent).join(name),
+            kind: WatchTargetKind::File,
+            watch_root: watch_root_for_parent(parent)?,
+        });
+        if link {
             if let Ok(destination) = std::fs::read_link(ancestor) {
-                let destination = if destination.is_absolute() {
-                    destination
-                } else {
-                    parent.join(destination)
-                };
-                let suffix = path.trim_prefix(ancestor);
-                expand_watch_path(destination.join(suffix), targets, seen, directories)?;
+                let mut destination = parent.join(destination);
+                // Joining an empty suffix adds a trailing slash, forcing the
+                // next file link in a chain to be treated as a directory.
+                if !suffix.as_os_str().is_empty() {
+                    destination.push(suffix);
+                }
+                expand_watch_path(destination, targets, seen, directories)?;
             }
             return Ok(());
         }
     }
-    let target = watch_target_for_path(path.clone())?;
+    let target = watch_target_for_path(&path)?;
     let is_dir = target.kind == WatchTargetKind::Directory;
     targets.push(target);
     if is_dir {
@@ -124,50 +121,47 @@ fn expand_directory_links(
     Ok(())
 }
 
-fn watch_target_for_path(path: PathBuf) -> Result<WatchTarget, ConfigError> {
+fn watch_target_for_path(path: &Path) -> Result<WatchTarget, ConfigError> {
     let path = normalize_resolved_path(path);
-    if path.exists() && path.is_dir() {
+    if path.is_dir() {
         return Ok(WatchTarget {
             watch_root: path.clone(),
             path,
             kind: WatchTargetKind::Directory,
-            recursive: true,
         });
     }
 
-    let parent = path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| path.clone());
-    let (watch_root, recursive) = watch_root_for_parent(&parent)?;
-
     Ok(WatchTarget {
+        watch_root: watch_root_for_parent(path.parent().unwrap_or(&path))?,
         path,
         kind: WatchTargetKind::File,
-        watch_root,
-        recursive,
     })
 }
 
-fn watch_root_for_parent(parent: &Path) -> Result<(PathBuf, bool), ConfigError> {
-    if parent.exists() {
-        Ok((normalize_resolved_path(parent.to_path_buf()), false))
-    } else if let Some(root) = nearest_existing_ancestor(parent) {
-        Ok((normalize_resolved_path(root), true))
-    } else {
-        Ok((std::env::current_dir().map_err(map_watch_io_error)?, true))
-    }
+// Creation of the next missing directory triggers a refresh. Watching the
+// whole subtree here could recursively subscribe to an entire filesystem.
+fn watch_root_for_parent(parent: &Path) -> Result<PathBuf, ConfigError> {
+    parent
+        .ancestors()
+        .find(|candidate| candidate.is_dir())
+        .map(normalize_resolved_path)
+        .ok_or_else(|| ConfigError::Watch {
+            message: format!("no accessible directory to watch for {}", parent.display()),
+        })
 }
 
-fn normalize_resolved_path(path: PathBuf) -> PathBuf {
+fn normalize_resolved_path(path: &Path) -> PathBuf {
     // Expand symlinks before reaching this helper, so resolving `..` preserves
     // filesystem semantics. A missing target still has an existing ancestor.
     for ancestor in path.ancestors() {
-        if let Ok(canonical) = std::fs::canonicalize(ancestor) {
-            return canonical.join(path.trim_prefix(ancestor));
+        if let Ok(mut canonical) = std::fs::canonicalize(ancestor) {
+            if ancestor != path {
+                canonical.push(path.trim_prefix(ancestor));
+            }
+            return canonical;
         }
     }
-    path
+    path.to_path_buf()
 }
 
 pub(super) fn collect_watch_registrations(targets: &[WatchTarget]) -> Vec<WatchRegistration> {
@@ -180,13 +174,14 @@ pub(super) fn collect_watch_registrations(targets: &[WatchTarget]) -> Vec<WatchR
                 .entry(ancestor.to_path_buf())
                 .or_insert((false, false));
         }
+        let is_directory = target.kind == WatchTargetKind::Directory;
         registrations
             .entry(target.watch_root.clone())
             .and_modify(|(recursive, required)| {
-                *recursive |= target.recursive;
+                *recursive |= is_directory;
                 *required = true;
             })
-            .or_insert((target.recursive, true));
+            .or_insert((is_directory, true));
     }
 
     let mut registrations: Vec<_> = registrations
@@ -206,41 +201,6 @@ pub(super) fn collect_watch_registrations(targets: &[WatchTarget]) -> Vec<WatchR
         )
     });
     registrations
-}
-
-fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
-    let mut current = Some(path);
-    while let Some(candidate) = current {
-        if candidate.exists() {
-            return Some(candidate.to_path_buf());
-        }
-        current = candidate.parent();
-    }
-    None
-}
-
-fn absolutize_path(path: &Path) -> Result<PathBuf, ConfigError> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        Ok(std::env::current_dir()
-            .map_err(map_watch_io_error)?
-            .join(path))
-    }
-}
-
-pub(super) fn absolutize_event_path(path: &Path) -> Option<PathBuf> {
-    if path.is_absolute() {
-        Some(path.to_path_buf())
-    } else {
-        std::env::current_dir().ok().map(|cwd| cwd.join(path))
-    }
-}
-
-fn map_watch_io_error(error: std::io::Error) -> ConfigError {
-    ConfigError::Watch {
-        message: error.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -288,8 +248,28 @@ mod tests {
             path: root.join("config"),
             kind: WatchTargetKind::File,
             watch_root: root.to_path_buf(),
-            recursive: false,
         }
+    }
+
+    #[test]
+    fn missing_parents_only_watch_the_nearest_directory() -> Result<(), crate::ConfigError> {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let target = root.join("missing/subdir/config");
+        let targets = super::prepare_watch_targets(&[target])?;
+        let registrations = collect_watch_registrations(&targets);
+        assert!(registrations.iter().all(|entry| !entry.recursive));
+        assert!(
+            registrations
+                .iter()
+                .any(|entry| entry.root == root && entry.required)
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|target| target.matches_event_path(&root.join("missing")))
+        );
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::parse_array_index_segment;
 
 pub(crate) fn normalize_path(path: &str) -> String {
@@ -15,13 +13,39 @@ pub(crate) fn join_path(parent: &str, child: &str) -> String {
 }
 
 pub(crate) fn path_matches_pattern(path: &str, pattern: &str) -> bool {
+    path_matches_pattern_in(path, pattern, &|_| false)
+}
+
+pub(crate) fn path_matches_pattern_in(
+    path: &str,
+    pattern: &str,
+    is_array: &dyn Fn(&str) -> bool,
+) -> bool {
     let mut actual = segment_iter(path);
-    let matched = segment_iter(pattern).all(|expected| {
-        actual
-            .next()
-            .is_some_and(|actual| expected == "*" || actual == expected)
+    let matched = segment_iter(pattern).enumerate().all(|(index, expected)| {
+        let Some(key) = actual.next() else {
+            return false;
+        };
+        matches_segment(path, index, key, expected, is_array)
     });
     matched && actual.next().is_none()
+}
+
+fn matches_segment(
+    path: &str,
+    index: usize,
+    key: &str,
+    expected: &str,
+    is_array: &dyn Fn(&str) -> bool,
+) -> bool {
+    // A dotted numeric segment may also be a literal map key.
+    expected == "*"
+        || expected == key
+        || (super::padded_index(expected) == Some(key)
+            && std::iter::once("")
+                .chain(path_prefixes(path))
+                .nth(index)
+                .is_some_and(is_array))
 }
 
 pub(crate) fn path_starts_with_pattern(path: &str, pattern: &str) -> bool {
@@ -34,9 +58,27 @@ pub(crate) fn path_starts_with_pattern(path: &str, pattern: &str) -> bool {
 }
 
 pub(crate) fn path_overlaps_pattern(path: &str, pattern: &str) -> bool {
+    path_overlaps_pattern_in(path, pattern, &|_| false)
+}
+
+pub(crate) fn path_overlaps_pattern_in(
+    path: &str,
+    pattern: &str,
+    is_array: &dyn Fn(&str) -> bool,
+) -> bool {
     segment_iter(path)
         .zip(segment_iter(pattern))
-        .all(|(actual, expected)| expected == "*" || actual == "*" || actual == expected)
+        .enumerate()
+        .all(|(index, (key, expected))| {
+            key == "*" || matches_segment(path, index, key, expected, is_array)
+        })
+}
+
+/// Each non-root prefix of a normalized path, including the path itself.
+pub(crate) fn path_prefixes(path: &str) -> impl DoubleEndedIterator<Item = &str> {
+    path.match_indices('.')
+        .map(|(end, _)| &path[..end])
+        .chain([path])
 }
 
 pub(crate) fn path_is_at_or_below(path: &str, parent: &str) -> bool {
@@ -66,51 +108,10 @@ pub(crate) fn concrete_paths_overlap(left: &str, right: &str) -> bool {
     path_is_at_or_below(left, right) || path_is_at_or_below(right, left)
 }
 
-pub(crate) fn canonicalize_path_with_aliases(
-    path: &str,
-    aliases: &BTreeMap<String, String>,
-) -> String {
-    let normalized = normalize_path(path);
-    if normalized.is_empty() || aliases.is_empty() {
-        return normalized;
-    }
-
-    let path_segments = normalized.split('.').collect::<Vec<_>>();
-    let mut best = None;
-
-    for (alias, canonical) in aliases {
-        let alias_segments = alias.split('.').collect::<Vec<_>>();
-        if alias_segments.len() > path_segments.len() {
-            continue;
-        }
-
-        let matched = alias_segments
-            .iter()
-            .zip(path_segments.iter())
-            .all(|(expected, actual)| *expected == "*" || expected == actual);
-        if !matched {
-            continue;
-        }
-
-        let specificity = alias_segments
-            .iter()
-            .filter(|segment| **segment != "*")
-            .count();
-        let rank = (alias_segments.len(), specificity);
-        if best
-            .as_ref()
-            .is_none_or(|(best_rank, _, _)| rank > *best_rank)
-        {
-            best = Some((rank, canonical, alias_segments));
-        }
-    }
-
-    match best {
-        Some((_, canonical, alias_segments)) => {
-            rewrite_alias_path(&path_segments, &alias_segments, canonical)
-        }
-        None => normalized,
-    }
+pub(crate) fn alias_rank(alias: &str) -> (usize, usize) {
+    segment_iter(alias).fold((0, 0), |(len, specificity), segment| {
+        (len + 1, specificity + usize::from(segment != "*"))
+    })
 }
 
 pub(crate) fn rewrite_alias_path(

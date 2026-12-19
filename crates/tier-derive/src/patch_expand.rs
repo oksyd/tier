@@ -40,7 +40,7 @@ pub(crate) fn expand_tier_patch(input: DeriveInput) -> syn::Result<proc_macro2::
                 #prefix: &str,
             ) -> ::std::result::Result<(), ::tier::ConfigError> {
                 #write_tokens
-                Ok(())
+                ::std::result::Result::Ok(())
             }
         }
     })

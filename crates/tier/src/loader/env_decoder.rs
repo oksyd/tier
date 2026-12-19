@@ -1,13 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use serde_json::Value;
 
 use crate::error::ConfigError;
-use crate::metadata::{AliasOverrideSpec, canonicalize_path_with_alias_specs_and_array_segments};
-use crate::path::{path_matches_pattern, render_path_with_explicit_array_segments};
+use crate::metadata::{AliasOverrideSpec, MetadataMatchScore, resolve_checked_aliases};
+use crate::path::render_path_with_explicit_array_segments;
 use crate::{ConfigMetadata, EnvDecoder};
 
-use super::canonical::try_canonicalize_runtime_path_across_layers_with_explicit_arrays;
-use super::path::try_normalize_external_path_with_explicit_arrays;
-use super::{CustomEnvDecoder, Layer};
+use super::CustomEnvDecoder;
+use super::path::parse_registered_path;
 
 pub(super) enum RegisteredEnvDecoder {
     BuiltIn(EnvDecoder),
@@ -17,20 +19,19 @@ pub(super) enum RegisteredEnvDecoder {
 pub(super) fn canonicalize_env_decoders<'a>(
     decoders: &'a BTreeMap<String, RegisteredEnvDecoder>,
     metadata: &ConfigMetadata,
-    layers: &[Layer],
+    shape: &Value,
 ) -> Result<BTreeMap<String, &'a RegisteredEnvDecoder>, ConfigError> {
     if decoders.is_empty() {
         return Ok(BTreeMap::new());
     }
     let aliases = metadata.alias_override_specs()?;
-    let mut origins = BTreeMap::<String, (String, BTreeSet<usize>, &RegisteredEnvDecoder)>::new();
+    let mut origins = BTreeMap::<String, (String, &RegisteredEnvDecoder)>::new();
 
     for (path, decoder) in decoders {
-        let (canonical, display_path, canonical_explicit_array_segments) =
-            canonicalize_decoder_registration_path(path, &aliases, layers)?;
-        if let Some((first_path, first_segments, first_decoder)) = origins.get(&canonical)
+        let (canonical, display_path) =
+            canonicalize_decoder_registration_path(path, &aliases, shape)?;
+        if let Some((first_path, first_decoder)) = origins.get(&canonical)
             && (first_path != &display_path
-                || first_segments != &canonical_explicit_array_segments
                 || !matches!((*first_decoder, decoder),
                     (RegisteredEnvDecoder::BuiltIn(first), RegisteredEnvDecoder::BuiltIn(second))
                         if first == second))
@@ -43,82 +44,59 @@ pub(super) fn canonicalize_env_decoders<'a>(
             });
         }
 
-        origins.insert(
-            canonical,
-            (display_path, canonical_explicit_array_segments, decoder),
-        );
+        origins.insert(canonical, (display_path, decoder));
     }
 
     Ok(origins
         .into_iter()
-        .map(|(canonical, (_, _, decoder))| (canonical, decoder))
+        .map(|(canonical, (_, decoder))| (canonical, decoder))
         .collect())
 }
 
-pub(super) fn env_decoder_for_path<'a>(
+pub(super) fn select_decoder<'a, T>(
     path: &str,
-    decoders: &BTreeMap<String, &'a RegisteredEnvDecoder>,
-) -> Option<&'a RegisteredEnvDecoder> {
-    let mut best = None::<((usize, usize), &str, &RegisteredEnvDecoder)>;
-    for (pattern, decoder) in decoders {
-        if !path_matches_pattern(path, pattern) {
-            continue;
-        }
-        let score = pattern
-            .split('.')
-            .fold((0, 0), |(count, specific), segment| {
-                (count + 1, specific + usize::from(segment != "*"))
-            });
-        if best.as_ref().is_none_or(|(best_score, best_pattern, _)| {
-            score > *best_score
-                || (score == *best_score
-                    && pattern
-                        .split('.')
-                        .map(|segment| segment != "*")
-                        .cmp(best_pattern.split('.').map(|segment| segment != "*"))
-                        .is_gt())
-        }) {
-            best = Some((score, pattern.as_str(), *decoder));
+    mut candidates: impl Iterator<Item = ((MetadataMatchScore, &'a str), T)>,
+) -> Result<Option<T>, ConfigError> {
+    // Wildcards and newly inferred arrays can make two different spellings
+    // refer to the same index only when the variable is actually read.
+    let Some(((mut best, mut first), mut selected)) = candidates.next() else {
+        return Ok(None);
+    };
+    let mut conflict = None;
+    for ((score, pattern), decoder) in candidates {
+        match score.cmp(&best) {
+            Ordering::Less => {}
+            Ordering::Equal => conflict = Some(pattern),
+            Ordering::Greater => {
+                (best, first, selected) = (score, pattern, decoder);
+                conflict = None;
+            }
         }
     }
-    best.map(|(_, _, decoder)| decoder)
+    if let Some(second) = conflict {
+        return Err(ConfigError::MetadataConflict {
+            kind: "environment decoder",
+            name: path.to_owned(),
+            first_path: first.to_owned(),
+            second_path: second.to_owned(),
+        });
+    }
+    Ok(Some(selected))
 }
 
 fn canonicalize_decoder_registration_path(
     path: &str,
     aliases: &[AliasOverrideSpec],
-    layers: &[Layer],
-) -> Result<(String, String, BTreeSet<usize>), ConfigError> {
-    let (registered_path, explicit_array_segments) =
-        try_normalize_external_path_with_explicit_arrays(path)
-            .map_err(|message| invalid_decoder_registration_path(path, message))?;
-    if registered_path.is_empty() {
-        return Err(invalid_decoder_registration_path(
-            path,
-            "configuration path cannot be empty".to_owned(),
-        ));
-    }
-    let normalized = try_canonicalize_runtime_path_across_layers_with_explicit_arrays(
-        &registered_path,
-        &explicit_array_segments,
-        layers,
-    )
-    .map_err(|message| invalid_decoder_registration_path(path, message))?;
-    let (canonical, canonical_explicit_array_segments) =
-        canonicalize_path_with_alias_specs_and_array_segments(
-            &normalized,
-            &explicit_array_segments,
-            aliases,
-            None,
-        );
+    shape: &Value,
+) -> Result<(String, String), ConfigError> {
+    let spec = parse_registered_path(path, "environment decoder path")?;
+    let (canonical, _) =
+        resolve_checked_aliases(&spec.path, &spec.explicit_array_segments, aliases, shape)
+            .map_err(|message| ConfigError::MetadataInvalid {
+                path: path.to_owned(),
+                message: format!("invalid environment decoder path: {message}"),
+            })?;
     let display_path =
-        render_path_with_explicit_array_segments(&normalized, &explicit_array_segments);
-    Ok((canonical, display_path, canonical_explicit_array_segments))
-}
-
-fn invalid_decoder_registration_path(path: &str, message: String) -> ConfigError {
-    ConfigError::MetadataInvalid {
-        path: path.to_owned(),
-        message: format!("invalid environment decoder path: {message}"),
-    }
+        render_path_with_explicit_array_segments(&spec.path, &spec.explicit_array_segments);
+    Ok((canonical, display_path))
 }

@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::report::ConfigReport;
 
 /// Loaded configuration plus its diagnostic report.
+#[derive(Clone)]
 pub struct LoadedConfig<T> {
     pub(super) config: T,
     pub(super) report: ConfigReport,
@@ -42,22 +43,6 @@ impl<T> LoadedConfig<T> {
     pub fn into_inner(self) -> T {
         self.config
     }
-}
-
-impl<T> Clone for LoadedConfig<T>
-where
-    T: Clone,
-{
-    fn clone(&self) -> Self {
-        Self {
-            config: self.config.clone(),
-            report: self.report.clone(),
-            raw_final: self.raw_final.clone(),
-        }
-    }
-}
-
-impl<T> LoadedConfig<T> {
     pub(crate) fn raw_final_value(&self) -> &Value {
         &self.raw_final
     }

@@ -1,18 +1,5 @@
-pub(crate) fn normalize_env_prefix(prefix: &str, separator: &str) -> String {
-    if prefix.is_empty() {
-        return String::new();
-    }
-
-    let mut normalized = prefix.to_owned();
-    if !separator.is_empty() {
-        while normalized.ends_with(separator) {
-            normalized.truncate(normalized.len() - separator.len());
-        }
-    }
-    if separator != "_" {
-        normalized = normalized.trim_end_matches('_').to_owned();
-    }
-    normalized
+pub(crate) fn normalize_env_prefix<'a>(prefix: &'a str, separator: &str) -> &'a str {
+    prefix.trim_end_matches(separator).trim_end_matches('_')
 }
 
 #[cfg(feature = "schema")]
@@ -35,7 +22,7 @@ pub(crate) fn path_to_env_name(
             if prefix.is_empty() {
                 body
             } else if body.is_empty() {
-                prefix
+                prefix.to_owned()
             } else {
                 format!("{prefix}{separator}{body}")
             }

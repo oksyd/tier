@@ -3,159 +3,38 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::ConfigError;
-use crate::metadata::ConfigMetadata;
-use crate::path::{ArrayIndexSegment, classify_array_index_segment, normalize_path};
+use crate::metadata::{AliasOverrideSpec, resolve_checked_aliases};
+use crate::path::{canonicalize_runtime_path, path_matches_pattern};
 
 use super::super::Layer;
-use super::super::secret_path::SecretPathSpec;
-
-pub(in crate::loader) fn canonicalize_runtime_path(value: &Value, path: &str) -> String {
-    try_canonicalize_runtime_path(value, path).unwrap_or_else(|_| normalize_path(path))
-}
-
-pub(in crate::loader) fn try_canonicalize_runtime_path(
-    value: &Value,
-    path: &str,
-) -> Result<String, String> {
-    try_canonicalize_runtime_path_with_explicit_arrays(value, path, &BTreeSet::new())
-}
-
-pub(in crate::loader) fn try_canonicalize_runtime_path_with_explicit_arrays(
-    value: &Value,
-    path: &str,
-    explicit_array_segments: &BTreeSet<usize>,
-) -> Result<String, String> {
-    if path.is_empty() {
-        return Ok(String::new());
-    }
-
-    let segments = path.split('.').collect::<Vec<_>>();
-    let mut current = value;
-    let mut canonical = Vec::new();
-    let mut index = 0;
-    while index < segments.len() {
-        let segment = segments[index];
-        let explicit_array_segment = explicit_array_segments.contains(&index);
-        match current {
-            Value::Object(map) if explicit_array_segment => {
-                let array_index = explicit_array_index(segment)?;
-                canonical.push(array_index.to_string());
-                if map.is_empty() {
-                    append_remaining_segments(&mut canonical, &segments[index + 1..]);
-                    break;
-                }
-                return Err(format!(
-                    "path segment `{segment}` uses array syntax at a known object position"
-                ));
-            }
-            Value::Object(map) => {
-                canonical.push(segment.to_owned());
-                let Some(next) = map.get(segment) else {
-                    append_remaining_segments(&mut canonical, &segments[index + 1..]);
-                    break;
-                };
-                current = next;
-            }
-            Value::Array(values) => {
-                let array_index = match classify_array_index_segment(segment) {
-                    ArrayIndexSegment::Index(array_index) => array_index,
-                    ArrayIndexSegment::NonNumeric if segment == "*" => {
-                        canonical.push(segment.to_owned());
-                        append_remaining_segments(&mut canonical, &segments[index + 1..]);
-                        break;
-                    }
-                    ArrayIndexSegment::NonNumeric => {
-                        return Err(format!(
-                            "array path segment `{segment}` must be an array index or `*` wildcard at this position"
-                        ));
-                    }
-                    ArrayIndexSegment::Invalid(message) => {
-                        return Err(format!(
-                            "array index segment `{segment}` is invalid at this position: {message}"
-                        ));
-                    }
-                };
-                canonical.push(array_index.to_string());
-                let Some(next) = values.get(array_index) else {
-                    append_remaining_segments(&mut canonical, &segments[index + 1..]);
-                    break;
-                };
-                current = next;
-            }
-            _ => {
-                if explicit_array_segment {
-                    let _ = explicit_array_index(segment)?;
-                    return Err(format!(
-                        "path segment `{segment}` uses array syntax at a known non-container position"
-                    ));
-                }
-                canonical.push(segment.to_owned());
-                append_remaining_segments(&mut canonical, &segments[index + 1..]);
-                break;
-            }
-        }
-        index += 1;
-    }
-
-    Ok(canonical.join("."))
-}
-
-fn explicit_array_index(segment: &str) -> Result<usize, String> {
-    match classify_array_index_segment(segment) {
-        ArrayIndexSegment::Index(array_index) => Ok(array_index),
-        ArrayIndexSegment::NonNumeric => Err(format!(
-            "array path segment `{segment}` must be an array index at this position"
-        )),
-        ArrayIndexSegment::Invalid(message) => Err(format!(
-            "array index segment `{segment}` is invalid at this position: {message}"
-        )),
-    }
-}
+use crate::metadata::MetadataPathSpec;
 
 pub(in crate::loader) fn canonicalize_secret_paths_against_layers(
-    secret_paths: &BTreeSet<SecretPathSpec>,
-    defaults_value: &Value,
+    secret_paths: &BTreeSet<MetadataPathSpec>,
+    merged: &Value,
     layers: &[Layer],
-    metadata: &ConfigMetadata,
+    aliases: &[AliasOverrideSpec],
 ) -> Result<BTreeSet<String>, ConfigError> {
     if secret_paths.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let values: Vec<_> = std::iter::once(defaults_value)
-        .chain(layers.iter().map(|layer| &layer.value))
-        .map(|value| {
-            let mut paths = Vec::new();
-            crate::path::collect_paths(value, "", &mut paths);
-            (value, paths)
-        })
-        .collect();
+    let values = std::iter::once(merged).chain(layers.iter().map(|layer| &layer.value));
     let mut result = BTreeSet::new();
     for spec in secret_paths {
         let mut matched = false;
         let mut error = None;
-        for (value, present) in &values {
-            match canonicalize_secret_path_against_value(spec, value, metadata) {
-                Ok(path) => {
-                    if !matched {
-                        matched = present.iter().any(|candidate| {
-                            crate::path::path_starts_with_pattern(candidate, &path)
-                                || (crate::path::path_overlaps_pattern(candidate, &path)
-                                    && matches!(
-                                        crate::path::get_value_at_path(value, candidate),
-                                        Some(Value::Array(_))
-                                    ))
-                        });
-                    }
-                    result.insert(path);
+        for value in values.clone() {
+            match canonicalize_secret_paths_against_value(spec, value, aliases) {
+                Ok(paths) => {
+                    matched = matched || paths.iter().any(|path| matches_secret_shape(value, path));
+                    result.extend(paths);
                 }
                 Err(invalid) => {
                     error.get_or_insert(invalid);
                 }
             }
         }
-        // A path valid in an earlier shape still protects historical values.
-        // Empty arrays and future indices are valid secret registrations too.
-        // Reject incompatible registrations with no matching value or array shape.
+        // A valid earlier shape still protects historical values.
         if !matched && let Some(error) = error {
             return Err(error);
         }
@@ -163,48 +42,52 @@ pub(in crate::loader) fn canonicalize_secret_paths_against_layers(
     Ok(result)
 }
 
-pub(in crate::loader) fn canonicalize_secret_path_against_value(
-    spec: &SecretPathSpec,
+// Array syntax has already been checked. Empty arrays and future indices
+// are valid registrations even when the requested element is absent.
+fn matches_secret_shape(value: &Value, path: &str) -> bool {
+    let Some(map) = value.as_object() else {
+        return value.is_array();
+    };
+    let (key, rest) = path.split_once('.').unwrap_or((path, ""));
+    let matches = |child: &Value| rest.is_empty() || matches_secret_shape(child, rest);
+    if key == "*" {
+        map.values().any(matches)
+    } else {
+        map.get(key).is_some_and(matches)
+    }
+}
+
+pub(in crate::loader) fn canonicalize_secret_paths_against_value(
+    spec: &MetadataPathSpec,
     value: &Value,
-    metadata: &ConfigMetadata,
-) -> Result<String, ConfigError> {
-    let runtime = try_canonicalize_runtime_path_with_explicit_arrays(
-        value,
-        spec.path(),
-        spec.explicit_array_segments(),
-    )
-    .map_err(|message| invalid_secret_path(spec.path(), message))?;
-    let (path, _) = metadata.canonicalize_alias_path_with_array_segments_for_shape(
-        &runtime,
-        spec.explicit_array_segments(),
-        Some(value),
-    )?;
-    Ok(path)
+    aliases: &[AliasOverrideSpec],
+) -> Result<Vec<String>, ConfigError> {
+    let (path, _) =
+        resolve_checked_aliases(&spec.path, &spec.explicit_array_segments, aliases, value)
+            .map_err(|message| ConfigError::MetadataInvalid {
+                path: spec.path.clone(),
+                message: format!("invalid secret path: {message}"),
+            })?;
+    Ok(secret_path_variants(value, path))
 }
 
-pub(in crate::loader) fn try_canonicalize_runtime_path_across_layers_with_explicit_arrays(
-    path: &str,
-    explicit_array_segments: &BTreeSet<usize>,
-    layers: &[Layer],
-) -> Result<String, String> {
-    let mut current = normalize_path(path);
-    for layer in layers {
-        current = try_canonicalize_runtime_path_with_explicit_arrays(
-            &layer.value,
-            &current,
-            explicit_array_segments,
-        )?;
+// A single wildcard can match both array indices and numeric object keys.
+// Resolve padded indices per branch and keep the pattern for future values.
+pub(in crate::loader) fn secret_path_variants(value: &Value, path: String) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some((prefix, suffix)) = path.rsplit_once("*.")
+        && path
+            .split('.')
+            .any(|segment| crate::path::padded_index(segment).is_some())
+    {
+        for (parent, _) in crate::path::collect_matching_values(value, &format!("{prefix}*")) {
+            let concrete = crate::path::join_path(&parent, suffix);
+            let resolved = canonicalize_runtime_path(value, &concrete);
+            if !path_matches_pattern(&resolved, &path) {
+                paths.push(resolved);
+            }
+        }
     }
-    Ok(current)
-}
-
-fn append_remaining_segments(canonical: &mut Vec<String>, segments: &[&str]) {
-    canonical.extend(segments.iter().map(|segment| (*segment).to_owned()));
-}
-
-fn invalid_secret_path(path: &str, message: String) -> ConfigError {
-    ConfigError::MetadataInvalid {
-        path: path.to_owned(),
-        message: format!("invalid secret path: {message}"),
-    }
+    paths.push(path);
+    paths
 }

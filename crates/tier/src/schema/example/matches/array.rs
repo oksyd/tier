@@ -5,9 +5,9 @@ use serde_json::Value;
 use super::example_matches_schema;
 use crate::schema::count::{keyword_u64, len_at_least, len_at_most};
 use crate::schema::example::array::{
-    array_requires_unique_items, legacy_additional_items_for_schema,
+    additional_items_schema, array_requires_unique_items, fixed_item_count,
 };
-use crate::value::values_contain;
+use crate::value::values_are_unique;
 
 pub(super) fn array_matches_schema(
     items: &[Value],
@@ -16,7 +16,7 @@ pub(super) fn array_matches_schema(
     visited_refs: &mut BTreeSet<String>,
 ) -> bool {
     array_size_matches_schema(items, object)
-        && array_unique_items_match_schema(items, object)
+        && (!array_requires_unique_items(object) || values_are_unique(items))
         && fixed_items_match_schema(items, object, root, visited_refs)
         && additional_items_match_schema(items, object, root, visited_refs)
         && contains_matches_schema(items, object, root, visited_refs)
@@ -26,24 +26,6 @@ fn array_size_matches_schema(items: &[Value], object: &serde_json::Map<String, V
     keyword_u64(object, "minItems").is_none_or(|min_items| len_at_least(items.len(), min_items))
         && keyword_u64(object, "maxItems")
             .is_none_or(|max_items| len_at_most(items.len(), max_items))
-}
-
-fn array_unique_items_match_schema(
-    items: &[Value],
-    object: &serde_json::Map<String, Value>,
-) -> bool {
-    if !array_requires_unique_items(object) {
-        return true;
-    }
-
-    let mut seen = Vec::<Value>::new();
-    for item in items {
-        if values_contain(&seen, item) {
-            return false;
-        }
-        seen.push(item.clone());
-    }
-    true
 }
 
 fn fixed_items_match_schema(
@@ -65,27 +47,12 @@ fn additional_items_match_schema(
     root: &Value,
     visited_refs: &mut BTreeSet<String>,
 ) -> bool {
-    let fixed_item_count = fixed_item_count(object);
-
-    if let Some(items_schema) = object.get("items").filter(|value| !value.is_array()) {
-        for child_value in items.iter().skip(fixed_item_count) {
-            if !example_matches_schema(child_value, items_schema, root, visited_refs) {
-                return false;
-            }
-        }
-    }
-
-    if let Some(additional_schema) =
-        legacy_additional_items_for_schema(object).filter(|value| !value.is_array())
-    {
-        for child_value in items.iter().skip(fixed_item_count) {
-            if !example_matches_schema(child_value, additional_schema, root, visited_refs) {
-                return false;
-            }
-        }
-    }
-
-    true
+    additional_items_schema(object).is_none_or(|schema| {
+        items
+            .iter()
+            .skip(fixed_item_count(object))
+            .all(|value| example_matches_schema(value, schema, root, visited_refs))
+    })
 }
 
 fn contains_matches_schema(
@@ -125,17 +92,4 @@ fn fixed_items_for_schema(
         .flat_map(|items| items.iter().enumerate());
 
     prefix_items.chain(tuple_items)
-}
-
-fn fixed_item_count(object: &serde_json::Map<String, Value>) -> usize {
-    object
-        .get("prefixItems")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len)
-        .max(
-            object
-                .get("items")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len),
-        )
 }

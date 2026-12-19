@@ -2,161 +2,138 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use super::runtime_array_segments_for_path;
-use crate::metadata::{AliasOverrideSpec, canonicalize_path_with_alias_specs_and_array_segments};
-use crate::path::{get_value_at_path, join_path, path_is_at_or_below};
-use crate::{ConfigError, ConfigMetadata};
-
-use super::super::de::insert_path_with_shape_and_explicit_arrays;
-use super::super::merge::ensure_root_object;
-use super::super::path::ensure_path_safe_keys;
+use crate::ConfigError;
+use crate::loader::Layer;
+use crate::loader::indexed_array::{validate_array_indices, written_indices};
+use crate::loader::layer::{array_writes, overlapping_claims};
+use crate::metadata::{AliasContext, AliasOverrideSpec, resolve_aliases};
+use crate::path::{insert_resolved_value, join_path, path_prefixes};
 
 pub(in crate::loader) fn canonicalize_value_paths(
-    value: &Value,
-    metadata: &ConfigMetadata,
-) -> Result<Value, ConfigError> {
-    ensure_root_object(value)?;
-    ensure_path_safe_keys(value, "")?;
-
-    let aliases = metadata.alias_override_specs()?;
-    canonicalize_value_paths_with_alias_specs(value, &aliases, value, &BTreeSet::new())
+    value: &mut Value,
+    aliases: &[AliasOverrideSpec],
+) -> Result<(), ConfigError> {
+    if !aliases.is_empty() {
+        *value = rewrite_paths(value, aliases, None)?.0;
+    }
+    Ok(())
 }
 
-pub(in crate::loader) fn canonicalize_value_paths_with_alias_specs(
+type IndexedWrites = BTreeMap<String, BTreeSet<usize>>;
+
+pub(super) fn rewrite_paths(
     value: &Value,
     aliases: &[AliasOverrideSpec],
-    shape: &Value,
-    direct_array_paths: &BTreeSet<String>,
-) -> Result<Value, ConfigError> {
-    ensure_root_object(value)?;
-    ensure_path_safe_keys(value, "")?;
-    if aliases.is_empty() {
-        return Ok(value.clone());
-    }
-
-    // A whole-array assignment defines its element shapes, even when the base
-    // held an object. Its children still need normal alias and conflict checks.
-    let mut array_shape = Value::Object(Map::new());
-    let mut array_roots = Vec::new();
-    for path in direct_array_paths {
-        let Some(array) = get_value_at_path(value, path).filter(|v| v.is_array()) else {
-            continue;
-        };
-        let (target, indices) = canonicalize_path_with_alias_specs_and_array_segments(
-            path,
-            &runtime_array_segments_for_path(value, path),
-            aliases,
-            Some(shape),
-        );
-        insert_path_with_shape_and_explicit_arrays(
-            &mut array_shape,
-            Some(shape),
-            &target.split('.').collect::<Vec<_>>(),
-            &indices,
-            array.clone(),
-        )
-        .map_err(|message| ConfigError::InvalidArg {
-            arg: target.clone(),
-            message,
-        })?;
-        array_roots.push(target);
-    }
-
+    overlay: Option<(&Layer, &Value)>,
+) -> Result<(Value, IndexedWrites), ConfigError> {
+    let (layer, base) = overlay.unzip();
+    let shape = base.unwrap_or(value);
     let mut canonical = Value::Object(Map::new());
-    let mut nodes = Vec::new();
-    collect_value_nodes(value, "", 0, &BTreeSet::new(), &mut nodes);
-    let mut seen = BTreeMap::<String, String>::new();
-
-    for node in nodes {
-        let (canonical_path, array_segments) =
-            canonicalize_path_with_alias_specs_and_array_segments(
-                &node.path,
-                &node.array_segments,
-                aliases,
-                Some(shape),
-            );
-        if let Some(first_path) = seen.get(&canonical_path)
-            && first_path != &node.path
-        {
-            return Err(ConfigError::PathConflict {
-                first_path: first_path.clone(),
-                second_path: node.path,
-                canonical_path,
-            });
-        }
-        seen.insert(canonical_path.clone(), node.path);
-        let segments = canonical_path.split('.').collect::<Vec<_>>();
-        let insertion_shape = if array_roots
-            .iter()
-            .any(|root| path_is_at_or_below(&canonical_path, root))
-        {
-            &array_shape
+    let mut seen = BTreeMap::new();
+    let mut supplied = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    visit_nodes(
+        layer,
+        value,
+        "",
+        0,
+        &mut BTreeSet::new(),
+        &mut |path, indices, node| {
+            let (target, indices) =
+                resolve_aliases(path, indices, aliases, AliasContext::Exact(shape));
+            // A supplied array keeps its merge strategy even if its name changes.
+            // An array created solely by an alias is a set of indexed writes.
+            if let Value::Array(items) = node
+                && !items.is_empty()
+            {
+                if layer.is_none_or(|layer| !layer.is_indexed_patch(path)) {
+                    supplied.insert(target);
+                }
+                return Ok(());
+            }
+            if target != path && !indices.is_empty() {
+                for (depth, prefix) in path_prefixes(&target).enumerate() {
+                    if indices.contains(&(depth + 1)) {
+                        changed.insert(prefix.to_owned());
+                    }
+                }
+            }
+            check_path_conflict(&seen, &target, path)?;
+            insert_resolved_value(&mut canonical, &target, &indices, node.clone()).map_err(
+                |message| ConfigError::InvalidArg {
+                    arg: target.clone(),
+                    message,
+                },
+            )?;
+            seen.insert(target, path.to_owned());
+            Ok(())
+        },
+    )?;
+    let mut indexed = BTreeMap::new();
+    for parent in changed {
+        let indices = written_indices(&seen, &parent);
+        if layer.is_none() || supplied.contains(&parent) {
+            validate_array_indices(&parent, 0, &indices, None)?;
         } else {
-            shape
-        };
-        insert_path_with_shape_and_explicit_arrays(
-            &mut canonical,
-            Some(insertion_shape),
-            &segments,
-            &array_segments,
-            node.value,
-        )
-        .map_err(|message| ConfigError::InvalidArg {
-            arg: canonical_path.clone(),
-            message,
-        })?;
+            indexed.insert(parent, indices);
+        }
     }
-
-    Ok(canonical)
+    Ok((canonical, indexed))
 }
 
-struct ValueNode {
-    path: String,
-    value: Value,
-    array_segments: BTreeSet<usize>,
+// Empty containers and nulls are leaves too. Checking only the assembled
+// value would let one alias overwrite another depending on iteration order.
+fn check_path_conflict(
+    seen: &BTreeMap<String, String>,
+    target: &str,
+    path: &str,
+) -> Result<(), ConfigError> {
+    if let Some((existing, first_path)) = overlapping_claims(seen, target).next() {
+        let parent = if existing.len() < target.len() {
+            existing.as_str()
+        } else {
+            target
+        };
+        return Err(ConfigError::PathConflict {
+            first_path: first_path.clone(),
+            second_path: path.to_owned(),
+            canonical_path: parent.to_owned(),
+        });
+    }
+    Ok(())
 }
 
-fn collect_value_nodes(
+fn visit_nodes(
+    layer: Option<&Layer>,
     value: &Value,
     current: &str,
     depth: usize,
-    array_segments: &BTreeSet<usize>,
-    nodes: &mut Vec<ValueNode>,
-) {
+    indices: &mut BTreeSet<usize>,
+    visit: &mut impl FnMut(&str, &BTreeSet<usize>, &Value) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
     match value {
-        Value::Object(map) if map.is_empty() && !current.is_empty() => {
-            nodes.push(ValueNode {
-                path: current.to_owned(),
-                value: Value::Object(Map::new()),
-                array_segments: array_segments.clone(),
-            });
-        }
-        Value::Object(map) => {
+        Value::Object(map) if !map.is_empty() => {
             for (key, child) in map {
-                let next = join_path(current, key);
-                collect_value_nodes(child, &next, depth + 1, array_segments, nodes);
+                visit_nodes(
+                    layer,
+                    child,
+                    &join_path(current, key),
+                    depth + 1,
+                    indices,
+                    visit,
+                )?;
             }
         }
-        Value::Array(values) if values.is_empty() && !current.is_empty() => {
-            nodes.push(ValueNode {
-                path: current.to_owned(),
-                value: Value::Array(Vec::new()),
-                array_segments: array_segments.clone(),
-            });
-        }
-        Value::Array(values) => {
-            for (index, child) in values.iter().enumerate() {
-                let next = join_path(current, &index.to_string());
-                let mut child_array_segments = array_segments.clone();
-                child_array_segments.insert(depth);
-                collect_value_nodes(child, &next, depth + 1, &child_array_segments, nodes);
+        Value::Array(values) if !values.is_empty() => {
+            visit(current, indices, value)?;
+            indices.insert(depth);
+            for (_, next, child) in array_writes(layer, current, values) {
+                visit_nodes(layer, child, &next, depth + 1, indices, visit)?;
             }
+            indices.remove(&depth);
         }
-        _ if !current.is_empty() => nodes.push(ValueNode {
-            path: current.to_owned(),
-            value: value.clone(),
-            array_segments: array_segments.clone(),
-        }),
+        _ if !current.is_empty() => visit(current, indices, value)?,
         _ => {}
     }
+    Ok(())
 }

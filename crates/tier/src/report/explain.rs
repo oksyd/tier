@@ -1,59 +1,49 @@
-use crate::path::{get_value_at_path, redact_value};
+use serde_json::Value;
 
-use super::{
-    ConfigReport, Explanation,
-    lookup::{normalize_lookup_path, path_overlaps_secret},
-};
+use crate::path::parse_array_index_segment;
+
+use super::{ConfigReport, Explanation, ResolutionStep, lookup::path_overlaps_secret};
 
 impl ConfigReport {
     /// Returns the final configuration value with secret paths redacted.
     #[must_use]
-    pub fn redacted_value(&self) -> serde_json::Value {
+    pub fn redacted_value(&self) -> Value {
         self.redacted_final.clone()
     }
 
     /// Explains how a configuration path was resolved.
     #[must_use]
     pub fn explain(&self, path: &str) -> Option<Explanation> {
-        let normalized = normalize_lookup_path(
-            path,
-            &self.redacted_final,
-            &self.alias_overrides,
-            &self.traces,
-        )?;
-        self.explain_recorded_path(&normalized)
+        let path = self.resolve_path(path)?;
+        Some(self.explain_recorded_path(&path, self.traces.get(&path)?))
     }
 
-    pub(super) fn explain_recorded_path(&self, normalized: &str) -> Option<Explanation> {
-        let redacted = path_overlaps_secret(normalized, &self.secret_paths);
-        let steps = self
-            .traces
-            .get(normalized)?
-            .iter()
-            .cloned()
-            .map(|mut step| {
-                if redacted {
-                    step.value = redact_value(&step.value, normalized, &self.secret_paths);
-                    step.redacted = true;
-                }
-                step
-            })
-            .collect();
-        let final_value = normalize_lookup_path(
-            normalized,
-            &self.redacted_final,
-            &self.alias_overrides,
-            &self.traces,
-        )
-        .filter(|path| path == normalized)
-        .and_then(|path| get_value_at_path(&self.redacted_final, &path))
-        .cloned();
-
-        Some(Explanation {
-            path: normalized.to_owned(),
-            final_value,
-            steps,
-            redacted,
-        })
+    pub(super) fn explain_recorded_path(
+        &self,
+        path: &str,
+        steps: &[ResolutionStep],
+    ) -> Explanation {
+        Explanation {
+            path: path.to_owned(),
+            final_value: recorded_value(&self.redacted_final, path).cloned(),
+            steps: steps.to_vec(),
+            redacted: path_overlaps_secret(path, &self.secret_paths),
+        }
     }
+}
+
+// Trace keys are already canonical. A historical object key such as "00"
+// must never pick up the current value of array index 0.
+fn recorded_value<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
+    for segment in path.split_terminator('.') {
+        value = if let Value::Array(items) = value {
+            if segment.len() > 1 && segment.starts_with('0') {
+                return None;
+            }
+            items.get(parse_array_index_segment(segment).ok()?)?
+        } else {
+            value.get(segment)?
+        };
+    }
+    Some(value)
 }

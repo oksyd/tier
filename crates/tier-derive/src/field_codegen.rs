@@ -66,11 +66,11 @@ pub(crate) fn direct_field_metadata_tokens(
         builder = quote! { #builder.non_empty() };
     }
     if let Some(min) = &attrs.min {
-        let min = &min.tokens;
+        let min = &min.expr;
         builder = quote! { #builder.min(#min) };
     }
     if let Some(max) = &attrs.max {
-        let max = &max.tokens;
+        let max = &max.expr;
         builder = quote! { #builder.max(#max) };
     }
     if let Some(min_length) = attrs.min_length {
@@ -92,7 +92,7 @@ pub(crate) fn direct_field_metadata_tokens(
         builder = quote! { #builder.max_properties(#max_properties) };
     }
     if let Some(multiple_of) = &attrs.multiple_of {
-        let multiple_of = &multiple_of.tokens;
+        let multiple_of = &multiple_of.expr;
         builder = quote! { #builder.multiple_of(#multiple_of) };
     }
     if let Some(pattern) = &attrs.pattern {
@@ -104,7 +104,7 @@ pub(crate) fn direct_field_metadata_tokens(
     }
     if !attrs.one_of.is_empty() {
         let one_of = &attrs.one_of;
-        builder = quote! { #builder.one_of([#(#one_of),*]) };
+        builder = quote! { #builder.one_of([#(::tier::ValidationValue::from(#one_of)),*]) };
     }
     if attrs.hostname {
         builder = quote! { #builder.hostname() };

@@ -5,16 +5,14 @@ use super::super::{ArgsSource, ConfigLoader, EnvSource, FileSource, Layer, Pendi
 impl<T> ConfigLoader<T> {
     /// Adds a required configuration file.
     #[must_use]
-    pub fn file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.options.files.push(FileSource::new(path));
-        self
+    pub fn file(self, path: impl Into<PathBuf>) -> Self {
+        self.with_file(FileSource::new(path))
     }
 
     /// Adds an optional configuration file.
     #[must_use]
-    pub fn optional_file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.options.files.push(FileSource::optional(path));
-        self
+    pub fn optional_file(self, path: impl Into<PathBuf>) -> Self {
+        self.with_file(FileSource::optional(path))
     }
 
     /// Adds a custom file source definition.
@@ -32,9 +30,12 @@ impl<T> ConfigLoader<T> {
     }
 
     /// Adds CLI overrides from an [`ArgsSource`].
+    ///
+    /// Sources apply in registration order. Each source checks its own
+    /// assignments for conflicts. The last explicit profile applies to all files.
     #[must_use]
     pub fn args(mut self, source: ArgsSource) -> Self {
-        self.options.args_source = Some(source);
+        self.options.args_sources.push(source);
         self
     }
 

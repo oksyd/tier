@@ -2,8 +2,7 @@ mod target;
 mod worker;
 
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::AtomicBool, mpsc};
-use std::thread;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
@@ -12,13 +11,8 @@ use crate::ConfigError;
 
 use self::target::{collect_watch_registrations, prepare_watch_targets};
 use self::worker::{NativeEvents, run_native_watch_loop};
-use super::watch::WatcherStop;
+use super::watch::WatchMessage;
 use super::{ConfigWatcher, ReloadHandle, ReloadOptions};
-
-pub(super) enum WatchMessage {
-    Event(notify::Result<notify::Event>),
-    Stop,
-}
 
 pub(super) fn spawn<T>(
     handle: ReloadHandle<T>,
@@ -34,6 +28,13 @@ where
             message: "debounce duration is too large".to_owned(),
         });
     }
+    let paths = paths
+        .into_iter()
+        .map(std::path::absolute)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| ConfigError::Watch {
+            message: error.to_string(),
+        })?;
     let targets = prepare_watch_targets(&paths)?;
     if targets.is_empty() {
         return Err(ConfigError::Watch {
@@ -41,33 +42,28 @@ where
         });
     }
 
-    let registrations = collect_watch_registrations(&targets);
     let (tx, rx) = mpsc::channel();
     let callback_tx = tx.clone();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = callback_tx.send(WatchMessage::Event(event));
-    })
+    // Targets already include links and their destinations. A second walk
+    // by the backend would report link cycles and dangling links as errors.
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |event| {
+            let _ = callback_tx.send(WatchMessage::Event(event));
+        },
+        notify::Config::default().with_follow_symlinks(false),
+    )
     .map_err(map_watch_error)?;
 
-    for registration in &registrations {
+    for registration in collect_watch_registrations(&targets) {
         registration
             .register(&mut watcher)
             .map_err(map_watch_error)?;
     }
 
-    let stopped = Arc::new(AtomicBool::new(false));
-    let events = NativeEvents {
-        rx,
-        stopped: Arc::clone(&stopped),
-    };
-    let join = thread::spawn(move || {
-        run_native_watch_loop(handle, paths, targets, watcher, events, debounce, options)
-    });
-
-    Ok(ConfigWatcher {
-        stop: WatcherStop::Native { wake: tx, stopped },
-        join: Some(join),
-    })
+    Ok(ConfigWatcher::spawn(handle, tx, move |handle, stopped| {
+        let events = NativeEvents { rx, stopped };
+        run_native_watch_loop(handle, paths, targets, watcher, events, debounce, options);
+    }))
 }
 
 fn map_watch_error(error: notify::Error) -> ConfigError {

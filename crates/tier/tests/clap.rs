@@ -16,6 +16,13 @@ struct AppCli {
     config: TierCli,
 }
 
+#[test]
+fn debug_omits_raw_cli_assignments() {
+    let cli = AppCli::parse_from(["app", "--set", "db.password=private-value"]);
+    assert!(!format!("{cli:?}").contains("private-value"));
+    assert!(!format!("{:?}", cli.config.to_args_source()).contains("private-value"));
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 struct CliConfig {

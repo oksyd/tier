@@ -998,6 +998,46 @@ mod clap_bridge {
 }
 
 #[test]
+fn named_patch_variants_do_not_shadow_unit_structs() {
+    #[allow(non_camel_case_types)]
+    struct port;
+    let _ = port;
+    #[derive(TierPatch)]
+    enum Command {
+        #[tier(path_expr = group)]
+        Serve {
+            #[tier(skip)]
+            r#group: String,
+            port: Option<u16>,
+        },
+        #[tier(path_expr = r#group)]
+        Connect {
+            #[tier(skip)]
+            group: String,
+            port: Option<u16>,
+        },
+    }
+
+    for patch in [
+        Command::Serve {
+            group: "server".into(),
+            port: Some(9000),
+        },
+        Command::Connect {
+            group: "server".into(),
+            port: Some(9000),
+        },
+    ] {
+        let loaded = ConfigLoader::new(PatchConfig::default())
+            .patch("cmd", &patch)
+            .unwrap()
+            .load()
+            .unwrap();
+        assert_eq!(loaded.server.port, 9000);
+    }
+}
+
+#[test]
 fn named_enum_patch_keeps_its_prefix_across_flattened_fields() {
     #[derive(TierPatch)]
     enum Command {

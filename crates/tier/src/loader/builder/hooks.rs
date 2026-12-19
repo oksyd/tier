@@ -9,6 +9,10 @@ use super::super::{ConfigLoader, NamedNormalizer, NamedValidator};
 impl<T> ConfigLoader<T> {
     /// Registers a normalization hook applied to the merged configuration
     /// document before typed deserialization and validation.
+    ///
+    /// Changed and removed paths must permit [`crate::SourceKind::Normalization`].
+    /// If the configuration declares secrets, errors retain the hook name
+    /// and omit its message, which may contain values from any field.
     #[must_use]
     pub fn normalizer<F, E>(mut self, name: impl Into<String>, normalizer: F) -> Self
     where

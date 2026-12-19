@@ -1,17 +1,29 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde_json::Value;
 
 use crate::ConfigError;
-use crate::path::{checked_array_len_for_index, join_path, normalize_path, path_is_at_or_below};
+use crate::metadata::MetadataPathSpec;
+use crate::path::{join_path, normalize_external_path_with_explicit_arrays};
 
-use crate::path::direct_child_array_index;
-pub(crate) use crate::path::{
-    normalize_external_path as try_normalize_external_path,
-    normalize_external_path_with_explicit_arrays as try_normalize_external_path_with_explicit_arrays,
-};
+pub(super) fn parse_registered_path(
+    path: &str,
+    kind: &str,
+) -> Result<MetadataPathSpec, ConfigError> {
+    let invalid = |message| ConfigError::MetadataInvalid {
+        path: path.to_owned(),
+        message: format!("invalid {kind}: {message}"),
+    };
+    let (path, explicit_array_segments) =
+        normalize_external_path_with_explicit_arrays(path).map_err(invalid)?;
+    if path.is_empty() {
+        return Err(invalid("configuration path cannot be empty".to_owned()));
+    }
+    Ok(MetadataPathSpec {
+        path,
+        explicit_array_segments,
+    })
+}
 
-pub(super) fn ensure_path_safe_keys(value: &Value, current_path: &str) -> Result<(), ConfigError> {
+pub(crate) fn ensure_path_safe_keys(value: &Value, current_path: &str) -> Result<(), ConfigError> {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -59,103 +71,7 @@ pub(super) fn invalid_path_key_message(key: &str) -> Option<String> {
     }
 }
 
-pub(super) fn invalid_concrete_path_segment(path: &str) -> Option<(&str, String)> {
+pub(crate) fn invalid_concrete_path_segment(path: &str) -> Option<(&str, String)> {
     path.split('.')
         .find_map(|segment| invalid_path_key_message(segment).map(|message| (segment, message)))
-}
-
-pub(crate) fn record_indexed_array_state(
-    current_array_lengths: &mut BTreeMap<String, usize>,
-    indexed_array_base_lengths: &mut BTreeMap<String, usize>,
-    path: &str,
-    container_paths: &BTreeSet<String>,
-) {
-    for container_path in container_paths {
-        let Some(index) = direct_child_array_index(container_path, path) else {
-            continue;
-        };
-        let Some(current_length) = current_array_lengths.get_mut(container_path) else {
-            continue;
-        };
-
-        indexed_array_base_lengths
-            .entry(container_path.clone())
-            .or_insert(*current_length);
-        if index >= *current_length
-            && let Ok(next_length) = checked_array_len_for_index(index)
-        {
-            *current_length = next_length;
-        }
-    }
-}
-
-pub(crate) fn record_direct_array_state(
-    current_array_lengths: &mut BTreeMap<String, usize>,
-    indexed_array_base_lengths: &mut BTreeMap<String, usize>,
-    path: &str,
-    value: &Value,
-) {
-    clear_array_state(current_array_lengths, path);
-    clear_array_state(indexed_array_base_lengths, path);
-    collect_array_lengths(value, path, current_array_lengths);
-}
-
-fn clear_array_state<T>(state: &mut BTreeMap<String, T>, path: &str) {
-    state.retain(|candidate, _| !path_is_at_or_below(candidate, path));
-}
-
-fn collect_array_lengths(value: &Value, path: &str, lengths: &mut BTreeMap<String, usize>) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                let next = join_path(path, key);
-                collect_array_lengths(child, &next, lengths);
-            }
-        }
-        Value::Array(values) => {
-            lengths.insert(path.to_owned(), values.len());
-            for (index, child) in values.iter().enumerate() {
-                let next = join_path(path, &index.to_string());
-                collect_array_lengths(child, &next, lengths);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn normalize_external_path(path: &str) -> String {
-    try_normalize_external_path(path).unwrap_or_else(|_| normalize_path(path))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::clear_array_state;
-
-    #[test]
-    fn clear_array_state_removes_replaced_path_and_descendants_only() {
-        let mut state = BTreeMap::from([
-            ("users".to_owned(), 2),
-            ("users.0.roles".to_owned(), 1),
-            ("users_profile".to_owned(), 1),
-        ]);
-
-        clear_array_state(&mut state, "users");
-
-        assert_eq!(state, BTreeMap::from([("users_profile".to_owned(), 1)]));
-    }
-
-    #[test]
-    fn clear_array_state_removes_everything_for_root_replacement() {
-        let mut state = BTreeMap::from([
-            ("".to_owned(), 1),
-            ("0.roles".to_owned(), 2),
-            ("service.users".to_owned(), 3),
-        ]);
-
-        clear_array_state(&mut state, "");
-
-        assert!(state.is_empty());
-    }
 }

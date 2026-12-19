@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use crate::error::ValidationErrors;
-use crate::metadata::ConfigMetadata;
-use crate::path::get_value_at_path;
+use crate::metadata::{ConfigMetadata, MetadataMatchScore};
+use crate::path::collect_matching_values;
 use crate::report::{ConfigReport, ConfigWarning};
 
 mod checks;
@@ -12,10 +12,9 @@ mod error;
 mod matching;
 mod rules;
 
+pub(super) use self::checks::validate_declared_checks;
 pub(super) use self::error::enrich_validation_errors;
 
-use self::error::enrich_validation_error;
-use self::matching::{collect_matching_values, is_present_value};
 use self::rules::validate_declared_rule;
 
 pub(super) fn validate_declared_rules(
@@ -24,39 +23,38 @@ pub(super) fn validate_declared_rules(
     report: &mut ConfigReport,
 ) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
-    let mut matched_paths = BTreeSet::<String>::new();
+    let mut matches = BTreeMap::<_, (_, _, Vec<_>)>::new();
+    let mut patterns = BTreeMap::new();
 
-    for field in metadata.fields() {
-        if field.validations.is_empty() || field.path.is_empty() {
-            continue;
+    // Apply broad rules first, then let more specific declarations override
+    // them. The concrete path includes the container type of each wildcard.
+    let mut fields = metadata
+        .fields()
+        .iter()
+        .filter(|field| !field.validations.is_empty() || !field.validation_configs.is_empty())
+        .collect::<Vec<_>>();
+    fields.sort_by_cached_key(|field| MetadataMatchScore::for_pattern(&field.path));
+    for field in fields {
+        for (path, actual) in collect_matching_values(value, &field.path) {
+            if !actual.is_null() {
+                matches
+                    .entry(path)
+                    .and_modify(|(_, _, overrides)| overrides.push(field))
+                    .or_insert((actual, field, Vec::new()));
+            }
         }
-        matched_paths.extend(
-            collect_matching_values(value, &field.path)
-                .into_iter()
-                .map(|(matched_path, _)| matched_path),
-        );
     }
 
-    for matched_path in matched_paths {
-        let Some(actual) = get_value_at_path(value, &matched_path) else {
-            continue;
-        };
-        if !is_present_value(actual) {
-            continue;
-        }
-        let Some(field) = metadata.effective_field_for(&matched_path) else {
-            continue;
-        };
+    for (matched_path, (actual, field, overrides)) in matches {
+        let field = field.with_overrides(overrides);
         for rule in &field.validations {
             if let Some(error) =
-                validate_declared_rule(&matched_path, actual, rule, report.secret_paths())
+                validate_declared_rule(&matched_path, actual, rule, report, &mut patterns)
             {
                 let error = field.decorate_validation_error(rule, error);
                 match field.validation_level_for(rule) {
                     crate::ValidationLevel::Error => errors.push(error),
                     crate::ValidationLevel::Warning => {
-                        let mut error = error;
-                        enrich_validation_error(&mut error, report);
                         report.record_warning(ConfigWarning::Validation(error));
                     }
                 }
@@ -65,12 +63,4 @@ pub(super) fn validate_declared_rules(
     }
 
     errors
-}
-
-pub(super) fn validate_declared_checks(
-    value: &Value,
-    metadata: &ConfigMetadata,
-    secret_paths: &BTreeSet<String>,
-) -> ValidationErrors {
-    checks::validate_declared_checks(value, metadata, secret_paths)
 }

@@ -157,6 +157,17 @@ mod deserialization {
     }
 
     #[test]
+    fn invalid_typed_overrides_do_not_trigger_speculative_retries() {
+        CALLS.with(|calls| calls.set((0, 0)));
+        let error = ConfigLoader::<CountedConfig>::from_value(json!({}))
+            .args(tier::ArgsSource::from_args(["app", "--set", "port=70000"]))
+            .load()
+            .unwrap_err();
+        assert!(matches!(error, ConfigError::Deserialize { path, .. } if path == "port"));
+        assert_eq!(CALLS.with(Cell::get).0, 1);
+    }
+
+    #[test]
     fn unknown_field_diagnostics_reuse_failed_deserialization() {
         for policy in [
             UnknownFieldPolicy::Deny,
@@ -164,7 +175,8 @@ mod deserialization {
             UnknownFieldPolicy::Allow,
         ] {
             CALLS.with(|calls| calls.set((0, 0)));
-            let error = ConfigLoader::<CountedConfig>::from_value(json!({"port": 3000}))
+            // Visit the typo before the failing field with either serde_json map order.
+            let error = ConfigLoader::<CountedConfig>::from_value(json!({}))
                 .layer(
                     Layer::custom("override", json!({"a_typo": true, "port": "invalid"})).unwrap(),
                 )
@@ -172,15 +184,19 @@ mod deserialization {
                 .load()
                 .unwrap_err();
             assert_eq!(CALLS.with(Cell::get).0, 1, "policy: {policy:?}");
-            if policy == UnknownFieldPolicy::Allow {
-                assert!(matches!(error, ConfigError::Deserialize { .. }));
-            } else {
+            if policy == UnknownFieldPolicy::Deny {
                 let ConfigError::UnknownFields { fields } = error else {
                     panic!("expected unknown fields: {error}");
                 };
                 assert_eq!(fields.len(), 1);
                 assert_eq!(fields[0].path, "a_typo");
                 assert_eq!(fields[0].source.as_ref().unwrap().name, "override");
+            } else {
+                assert!(
+                    matches!(&error, ConfigError::Deserialize { path, provenance: Some(source), .. }
+                    if path == "port" && source.name == "override"),
+                    "{error}"
+                );
             }
         }
     }

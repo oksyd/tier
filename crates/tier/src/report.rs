@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::loader::SourceTrace;
+use crate::metadata::AliasOverrideSpec;
 
 mod access;
 mod explain;
@@ -20,7 +21,9 @@ pub use self::model::{
 };
 
 /// Stable version tag for machine-readable doctor and audit reports.
-pub const REPORT_FORMAT_VERSION: u32 = 4;
+///
+/// Since v5, absent diagnostic values are omitted and explicit nulls remain null.
+pub const REPORT_FORMAT_VERSION: u32 = 5;
 
 #[cfg(feature = "schema")]
 /// Stable version tag for machine-readable export bundles.
@@ -67,7 +70,7 @@ pub const EXPORT_BUNDLE_FORMAT_VERSION: u32 = 2;
 pub struct ConfigReport {
     redacted_final: Value,
     secret_paths: BTreeSet<String>,
-    alias_overrides: BTreeMap<String, String>,
+    alias_overrides: Vec<AliasOverrideSpec>,
     traces: BTreeMap<String, Vec<ResolutionStep>>,
     applied_sources: Vec<SourceTrace>,
     validations: Vec<String>,

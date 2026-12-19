@@ -15,7 +15,6 @@ fn merge_example_branch(target: &mut Value, overlay: Value) {
         (Value::Array(existing), Value::Array(overlay_items)) => {
             merge_example_array(existing, overlay_items);
         }
-        (existing, other) if existing.is_null() && !other.is_null() => *existing = other,
         (existing, other) if !other.is_null() => *existing = other,
         _ => {}
     }

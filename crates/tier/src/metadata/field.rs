@@ -1,8 +1,8 @@
 mod access;
 mod builder;
+#[cfg(feature = "schema")]
 mod export;
 mod merge;
-mod source_policy;
 mod state;
 mod validation;
 

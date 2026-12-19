@@ -31,15 +31,10 @@ const SCHEMA_KEYWORDS: [&str; 16] = [
     "contentSchema",
 ];
 
-pub(in crate::schema) fn is_secret_schema_node(object: &Map<String, Value>) -> bool {
-    object
-        .get("writeOnly")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || object
-            .get("x-tier-secret")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+pub(crate) fn is_secret_schema_node(object: &Map<String, Value>) -> bool {
+    ["writeOnly", "x-tier-secret"]
+        .iter()
+        .any(|key| object.get(*key).and_then(Value::as_bool) == Some(true))
 }
 
 pub(in crate::schema) fn redact_example_value(value: &Value) -> Value {
@@ -192,7 +187,7 @@ fn redact_schema_node(
     }
 }
 
-fn redact_value_for_schema(
+pub(in crate::schema) fn redact_value_for_schema(
     value: &mut Value,
     schema: &Value,
     root: &Value,
@@ -213,17 +208,8 @@ fn redact_value_for_schema(
         }
         visited_refs.remove(reference);
     }
-    for keyword in ["allOf", "anyOf", "oneOf"] {
-        if let Some(children) = object.get(keyword).and_then(Value::as_array) {
-            for child in children {
-                redact_value_for_schema(value, child, root, visited_refs);
-            }
-        }
-    }
-    for keyword in ["if", "then", "else"] {
-        if let Some(child) = object.get(keyword) {
-            redact_value_for_schema(value, child, root, visited_refs);
-        }
+    for child in super::schema_branches(object) {
+        redact_value_for_schema(value, child, root, visited_refs);
     }
     match value {
         Value::Object(values) => {

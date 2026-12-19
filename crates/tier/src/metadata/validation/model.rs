@@ -37,7 +37,7 @@ pub struct ValidationRuleConfig {
 pub enum ValidationNumber {
     /// A finite JSON-compatible number.
     Finite(serde_json::Number),
-    /// An invalid non-finite value such as `NaN` or `inf`.
+    /// A non-finite float or an integer outside `i64::MIN..=u64::MAX`.
     Invalid(String),
 }
 
@@ -91,6 +91,10 @@ pub enum ValidationRule {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// Cross-field declarative validation applied to the final normalized configuration.
+///
+/// Group checks apply separately to each non-null item under a shared wildcard
+/// prefix. For example, `servers.*.host` and `servers.*.socket` are checked per
+/// server. Paths without a shared wildcard parent are checked as one group.
 pub enum ValidationCheck {
     /// Requires that at least one of the given paths is configured.
     AtLeastOneOf { paths: Vec<String> },

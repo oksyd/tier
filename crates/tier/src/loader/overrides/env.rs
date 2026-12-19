@@ -1,11 +1,10 @@
 use std::ffi::OsStr;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::EnvDecoder;
 
-use super::delimited::{parse_csv_fields, parse_key_value_fields};
-use super::string_paths::collect_string_leaf_suffixes;
+use super::delimited::{parse_csv, parse_key_value_map};
 use super::{ParsedOverride, parse_override_value};
 use crate::loader::env_decoder::RegisteredEnvDecoder;
 
@@ -19,19 +18,15 @@ pub(in crate::loader) fn parse_env_override_value(
         None => return parse_override_value(raw),
     };
     Ok(ParsedOverride {
-        string_coercion_suffixes: collect_string_leaf_suffixes(&value, ""),
         value,
+        coerce_strings: true,
     })
 }
 
 fn decode_env_override_value(raw: &str, decoder: EnvDecoder) -> Result<Value, String> {
     match decoder {
-        EnvDecoder::Csv => Ok(Value::Array(
-            parse_csv_fields(raw)?
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        )),
+        EnvDecoder::Csv => parse_csv(raw),
+        EnvDecoder::KeyValueMap => parse_key_value_map(raw),
         EnvDecoder::Whitespace => Ok(Value::Array(
             raw.split_whitespace()
                 .map(|segment| Value::String(segment.to_owned()))
@@ -42,21 +37,6 @@ fn decode_env_override_value(raw: &str, decoder: EnvDecoder) -> Result<Value, St
                 .map(|path| Value::String(path.to_string_lossy().into_owned()))
                 .collect();
             Ok(Value::Array(values))
-        }
-        EnvDecoder::KeyValueMap => {
-            let mut map = Map::new();
-            for entry in parse_key_value_fields(raw)? {
-                let (key, value) = entry.split_once('=').ok_or_else(|| {
-                    format!("invalid key_value_map entry `{entry}`, expected key=value")
-                })?;
-                let key = key.trim();
-                let value = value.trim();
-                if key.is_empty() {
-                    return Err("key_value_map entries must not use an empty key".to_owned());
-                }
-                map.insert(key.to_owned(), Value::String(value.to_owned()));
-            }
-            Ok(Value::Object(map))
         }
     }
 }
@@ -132,6 +112,27 @@ mod tests {
                 "quote": "a \"quoted\" value"
             })
         );
+    }
+
+    #[test]
+    fn key_value_map_preserves_quoted_whitespace_and_embedded_equals() {
+        let decoded = decode_env_override_value(
+            r#"a = "  x=y, z  ", b = " ", c=,,"d=  padded  ", e= plain  "#,
+            EnvDecoder::KeyValueMap,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            json!({"a":"  x=y, z  ","b":" ","c":"","d":"  padded  ","e":"plain"})
+        );
+    }
+
+    #[test]
+    fn key_value_map_rejects_duplicates_and_malformed_quotes() {
+        for raw in [r#"a=one, a =two"#, r#"a="one"two"#, r#"a"=one,b=two"#] {
+            let error = decode_env_override_value(raw, EnvDecoder::KeyValueMap).unwrap_err();
+            assert!(!error.contains("one") && !error.contains("two"));
+        }
     }
 
     #[test]

@@ -4628,6 +4628,34 @@ fn generates_environment_docs_from_schema() {
 }
 
 #[test]
+fn export_bundle_is_machine_readable_and_versioned() {
+    let loaded = ConfigLoader::new(TupleSchemaConfig {
+        pair: ("edge".to_owned(), 3000),
+    })
+    .derive_metadata()
+    .load()
+    .expect("config loads");
+
+    let bundle = loaded.export_bundle(&EnvDocOptions::prefixed("APP"));
+    assert_eq!(bundle.format_version, tier::EXPORT_BUNDLE_FORMAT_VERSION);
+    assert_eq!(
+        bundle.audit.doctor.format_version,
+        tier::REPORT_FORMAT_VERSION
+    );
+    assert_eq!(bundle.audit.format_version, tier::REPORT_FORMAT_VERSION);
+    assert_eq!(bundle.env_docs.format_version, ENV_DOCS_FORMAT_VERSION);
+    assert_eq!(
+        bundle.json_schema.format_version,
+        SCHEMA_EXPORT_FORMAT_VERSION
+    );
+    assert_eq!(
+        bundle.annotated_json_schema.format_version,
+        SCHEMA_EXPORT_FORMAT_VERSION
+    );
+    assert_eq!(bundle.example.format_version, SCHEMA_EXPORT_FORMAT_VERSION);
+}
+
+#[test]
 fn versioned_schema_and_example_exports_are_structured() {
     let schema_report = serde_json::to_value(json_schema_report::<SchemaConfig>()).unwrap();
     assert_eq!(

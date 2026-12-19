@@ -46,21 +46,13 @@ impl FileSource {
     /// Creates a required file source for a single path.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            candidates: vec![path.into()],
-            required: true,
-            format: None,
-        }
+        Self::search([path])
     }
 
     /// Creates an optional file source for a single path.
     #[must_use]
     pub fn optional(path: impl Into<PathBuf>) -> Self {
-        Self {
-            candidates: vec![path.into()],
-            required: false,
-            format: None,
-        }
+        Self::optional_search([path])
     }
 
     /// Creates a required file source that searches candidate paths in order.
@@ -91,9 +83,8 @@ impl FileSource {
         P: Into<PathBuf>,
     {
         Self {
-            candidates: paths.into_iter().map(Into::into).collect(),
             required: false,
-            format: None,
+            ..Self::search(paths)
         }
     }
 

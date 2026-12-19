@@ -23,6 +23,40 @@ fn declared_validation_errors(error: ConfigError) -> ValidationErrors {
         .expect("expected declared validation failure")
 }
 
+#[test]
+fn derived_rules_keep_wide_integer_literals_and_scientific_bounds() {
+    #[derive(Deserialize, TierConfig)]
+    #[tier(required_if(path = "id", equals = 9_007_199_254_740_993, requires("ratio")))]
+    struct Bounds {
+        #[tier(min = 4_294_967_296, max = 9_007_199_254_740_993)]
+        id: u64,
+        #[tier(min = 1.25e-150, max = 1e150)]
+        ratio: Option<f64>,
+        #[tier(one_of(-1, 9_007_199_254_740_993, "none"))]
+        choice: serde_json::Value,
+    }
+    let load = |id: u64, ratio: Option<f64>, choice: serde_json::Value| {
+        ConfigLoader::<Bounds>::from_value(serde_json::json!({
+            "id": id, "ratio": ratio, "choice": choice
+        }))
+        .metadata(Bounds::metadata())
+        .load()
+    };
+    let upper = 9_007_199_254_740_993_u64;
+    let loaded = load(upper, Some(1.25e-150), upper.into()).unwrap();
+    assert_eq!(loaded.id, upper);
+    assert_eq!(loaded.ratio, Some(1.25e-150));
+    assert_eq!(loaded.choice, upper);
+    for result in [
+        load(upper, None, "none".into()),
+        load(upper + 1, Some(1.0), "none".into()),
+        load(upper, Some(1e-160), (-1).into()),
+        load(upper, Some(1.0), (upper - 1).into()),
+    ] {
+        assert!(matches!(result, Err(ConfigError::Validation { .. })));
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TierConfig)]
 struct DerivedConfig {
     server: DerivedServer,
@@ -709,6 +743,66 @@ fn derive_metadata_tracks_serde_rename_rules_aliases_and_skip_deserializing() {
     assert!(port.aliases().contains(&"legacyPort".to_owned()));
 
     assert!(metadata.field("skippedValue").is_none());
+}
+
+#[test]
+fn derived_cross_field_checks_validate_each_element_independently() {
+    #[derive(Serialize, Deserialize, TierConfig, Debug)]
+    #[tier(exactly_one_of("port", "socket"))]
+    struct Endpoint {
+        port: Option<u16>,
+        socket: Option<String>,
+    }
+    #[derive(Serialize, Deserialize, TierConfig, Debug)]
+    struct App {
+        endpoints: Vec<Endpoint>,
+    }
+    let loader = |endpoints| {
+        ConfigLoader::<App>::from_value(serde_json::json!({"endpoints": endpoints}))
+            .derive_metadata()
+    };
+    loader(serde_json::json!([{"port": 80}, {"socket": "api.sock"}]))
+        .load()
+        .unwrap();
+    let error = loader(serde_json::json!([{"port": 80}, {}]))
+        .load()
+        .unwrap_err();
+    let errors = declared_validation_errors(error);
+    assert_eq!(
+        errors.iter().next().unwrap().related_paths,
+        ["endpoints.1.port", "endpoints.1.socket"]
+    );
+}
+
+#[test]
+fn repeated_serde_deserialize_names_are_aliases_for_fields_and_variants() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, TierConfig)]
+    enum Backend {
+        #[serde(rename(deserialize = "tcp", deserialize = "server"))]
+        Tcp {
+            #[serde(
+                alias = "bind",
+                rename(deserialize = "port"),
+                rename(deserialize = "listen")
+            )]
+            port_number: u16,
+        },
+    }
+
+    let input = serde_json::json!({"server": {"listen": 8080}});
+    let expected: Backend = serde_json::from_value(input.clone()).unwrap();
+    let loaded = ConfigLoader::<Backend>::from_value(input)
+        .derive_metadata()
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config(), &expected);
+    assert_eq!(
+        loaded.report().redacted_final_value(),
+        &serde_json::json!({"tcp": {"port": 8080}})
+    );
+    for alias in ["server.listen", "Tcp.port_number", "tcp.bind"] {
+        assert_eq!(Backend::metadata().field(alias).unwrap().path(), "tcp.port");
+    }
 }
 
 #[test]

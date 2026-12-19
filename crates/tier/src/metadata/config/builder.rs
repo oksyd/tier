@@ -22,7 +22,7 @@ impl ConfigMetadata {
     /// Adds a field metadata entry and merges duplicates by path.
     pub fn push(&mut self, field: FieldMetadata) {
         self.fields.push(field);
-        self.normalize();
+        self.normalize_fields();
     }
 
     /// Extends the metadata with additional field entries.
@@ -33,18 +33,14 @@ impl ConfigMetadata {
         let previous_len = self.fields.len();
         self.fields.extend(fields);
         if self.fields.len() != previous_len {
-            self.normalize();
+            self.normalize_fields();
         }
     }
 
     /// Extends the metadata with another metadata set.
     pub fn extend(&mut self, other: Self) {
-        if other.fields.is_empty() && other.check_specs.is_empty() {
-            return;
-        }
-        self.fields.extend(other.fields);
-        self.check_specs.extend(other.check_specs);
-        self.normalize();
+        self.extend_fields(other.fields);
+        self.extend_check_specs(other.check_specs);
     }
 
     /// Adds a cross-field validation check.
@@ -68,10 +64,10 @@ impl ConfigMetadata {
     where
         I: IntoIterator<Item = ValidationCheckSpec>,
     {
-        let previous_len = self.check_specs.len();
-        self.check_specs.extend(checks);
-        if self.check_specs.len() != previous_len {
-            self.normalize();
+        for check in checks {
+            if !self.check_specs.contains(&check) {
+                self.check_specs.push(check);
+            }
         }
     }
 

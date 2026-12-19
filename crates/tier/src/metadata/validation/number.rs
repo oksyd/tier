@@ -1,7 +1,8 @@
 use std::fmt::{self, Display, Formatter};
 
+use serde_json::Number;
+
 use super::super::ValidationNumber;
-use crate::number::{json_number_from_i128, json_number_from_u128};
 
 impl ValidationNumber {
     /// Returns the numeric value as `f64`, when representable.
@@ -38,93 +39,46 @@ impl Display for ValidationNumber {
     }
 }
 
-impl From<i8> for ValidationNumber {
-    fn from(value: i8) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
+macro_rules! impl_from_integer {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl From<$ty> for ValidationNumber {
+                fn from(value: $ty) -> Self {
+                    Self::Finite(value.into())
+                }
+            }
+        )*
+    };
 }
 
-impl From<i16> for ValidationNumber {
-    fn from(value: i16) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
-
-impl From<i32> for ValidationNumber {
-    fn from(value: i32) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
-
-impl From<i64> for ValidationNumber {
-    fn from(value: i64) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
+impl_from_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 impl From<i128> for ValidationNumber {
     fn from(value: i128) -> Self {
-        json_number_from_i128(value).map_or_else(|| Self::Invalid(value.to_string()), Self::Finite)
-    }
-}
-
-impl From<isize> for ValidationNumber {
-    fn from(value: isize) -> Self {
-        i128::try_from(value).map_or_else(|_| Self::Invalid(value.to_string()), Self::from)
-    }
-}
-
-impl From<u8> for ValidationNumber {
-    fn from(value: u8) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
-
-impl From<u16> for ValidationNumber {
-    fn from(value: u16) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
-
-impl From<u32> for ValidationNumber {
-    fn from(value: u32) -> Self {
-        Self::Finite(serde_json::Number::from(value))
-    }
-}
-
-impl From<u64> for ValidationNumber {
-    fn from(value: u64) -> Self {
-        Self::Finite(serde_json::Number::from(value))
+        // Keep the public bounds independent of serde_json/arbitrary_precision
+        // being selected by another crate in the dependency graph.
+        i64::try_from(value)
+            .map(Self::from)
+            .or_else(|_| u64::try_from(value).map(Self::from))
+            .unwrap_or_else(|_| Self::Invalid(value.to_string()))
     }
 }
 
 impl From<u128> for ValidationNumber {
     fn from(value: u128) -> Self {
-        json_number_from_u128(value).map_or_else(|| Self::Invalid(value.to_string()), Self::Finite)
-    }
-}
-
-impl From<usize> for ValidationNumber {
-    fn from(value: usize) -> Self {
-        u128::try_from(value).map_or_else(|_| Self::Invalid(value.to_string()), Self::from)
+        u64::try_from(value).map_or_else(|_| Self::Invalid(value.to_string()), Self::from)
     }
 }
 
 impl From<f32> for ValidationNumber {
     fn from(value: f32) -> Self {
-        match serde_json::Number::from_f64(f64::from(value)) {
-            Some(number) => Self::Finite(number),
-            None => Self::Invalid(value.to_string()),
-        }
+        Self::from(f64::from(value))
     }
 }
 
 impl From<f64> for ValidationNumber {
     fn from(value: f64) -> Self {
-        match serde_json::Number::from_f64(value) {
-            Some(number) => Self::Finite(number),
-            None => Self::Invalid(value.to_string()),
-        }
+        Number::from_f64(value).map_or_else(|| Self::Invalid(value.to_string()), Self::Finite)
     }
 }
 

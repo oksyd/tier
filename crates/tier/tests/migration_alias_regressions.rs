@@ -7,6 +7,26 @@ use tier::{
 };
 
 #[test]
+fn inferred_array_indices_resolve_aliases_before_writing_migration_paths() {
+    let loaded = ConfigLoader::new(json!({"legacy": 9000}))
+        .metadata(ConfigMetadata::from_fields([
+            FieldMetadata::new("items[0].port").alias("items[0].old"),
+            FieldMetadata::new("state[0].version").alias("state[0].revision"),
+        ]))
+        .config_version("state.00.revision", 1)
+        .migration(ConfigMigration::rename("legacy", "items.00.old", 1))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["items"][0], json!({"port": 9000}));
+    assert_eq!(loaded.config()["state"][0], json!({"version": 1}));
+    assert_eq!(
+        loaded.report().migrations()[0].to_path.as_deref(),
+        Some("items.0.port")
+    );
+    assert!(loaded.report().traces().contains_key("items.0.port"));
+}
+
+#[test]
 fn aliased_migration_targets_enforce_canonical_source_policies() {
     let error = ConfigLoader::new(json!({"version": 1}))
         .metadata(ConfigMetadata::from_fields([FieldMetadata::new("token")

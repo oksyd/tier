@@ -1,113 +1,75 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::ConfigMetadata;
 use crate::error::ConfigError;
-use crate::metadata::{AliasOverrideSpec, canonicalize_path_with_alias_specs_and_array_segments};
-use crate::path::normalize_path;
+use crate::metadata::{AliasContext, AliasOverrideSpec, resolve_aliases};
+use crate::path::{join_path, path_prefixes};
 use serde_json::Value;
 
 use super::Layer;
 
-mod checks;
 mod metadata;
 mod runtime;
 mod value;
 
-use self::metadata::canonicalize_alias_specs_against_value;
-pub(super) use self::metadata::{
-    canonicalize_metadata_against_layers, canonicalize_metadata_against_value,
-};
+use self::metadata::canonicalize_layer_aliases;
+pub(super) use self::metadata::resolve_metadata_paths;
 pub(super) use self::runtime::{
-    canonicalize_runtime_path, canonicalize_secret_path_against_value,
-    canonicalize_secret_paths_against_layers,
-    try_canonicalize_runtime_path_across_layers_with_explicit_arrays,
-    try_canonicalize_runtime_path_with_explicit_arrays,
+    canonicalize_secret_paths_against_layers, canonicalize_secret_paths_against_value,
+    secret_path_variants,
 };
 pub(super) use self::value::canonicalize_value_paths;
 
-use self::value::canonicalize_value_paths_with_alias_specs;
-
 pub(super) fn canonicalize_layer_paths(
-    layer: Layer,
+    layer: &mut Layer,
     metadata: &ConfigMetadata,
-    shape: &Value,
-) -> Result<Layer, ConfigError> {
-    let Layer {
-        trace,
-        value: raw_value,
-        entries,
-        coercible_string_paths,
-        indexed_array_paths,
-        indexed_array_base_lengths,
-        direct_array_paths,
-    } = layer;
-    let alias_specs = canonicalize_alias_specs_against_value(metadata, &raw_value)?;
-    let value = canonicalize_value_paths_with_alias_specs(
-        &raw_value,
-        &alias_specs,
-        shape,
-        &direct_array_paths,
-    )?;
-
-    let entries = entries
+    shape: Option<&Value>,
+) -> Result<Vec<AliasOverrideSpec>, ConfigError> {
+    let aliases = canonicalize_layer_aliases(metadata, layer, shape)?;
+    if aliases.is_empty() {
+        return Ok(aliases);
+    }
+    let (value, indexed) =
+        value::rewrite_paths(&layer.value, &aliases, shape.map(|base| (&*layer, base)))?;
+    let canonical = |path: String| {
+        let indices = runtime_array_segments_for_path(&layer.value, &path);
+        resolve_aliases(
+            &path,
+            &indices,
+            &aliases,
+            AliasContext::Exact(shape.unwrap_or(&layer.value)),
+        )
+        .0
+    };
+    layer.entries = std::mem::take(&mut layer.entries)
         .into_iter()
-        .map(|(path, trace)| {
-            (
-                canonicalize_layer_bookkeeping_path(&raw_value, &path, &alias_specs, shape),
-                trace,
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let coercible_string_paths = coercible_string_paths
-        .into_iter()
-        .map(|path| canonicalize_layer_bookkeeping_path(&raw_value, &path, &alias_specs, shape))
+        .map(|(path, trace)| (canonical(path), trace))
         .collect();
-    let indexed_array_paths = indexed_array_paths
+    layer.coercible_string_paths = std::mem::take(&mut layer.coercible_string_paths)
         .into_iter()
-        .map(|path| canonicalize_layer_bookkeeping_path(&raw_value, &path, &alias_specs, shape))
+        .map(canonical)
         .collect();
-    let indexed_array_base_lengths = indexed_array_base_lengths
+    layer.indexed_array_paths = std::mem::take(&mut layer.indexed_array_paths)
         .into_iter()
-        .map(|(path, length)| {
-            (
-                canonicalize_layer_bookkeeping_path(&raw_value, &path, &alias_specs, shape),
-                length,
-            )
-        })
+        .map(canonical)
         .collect();
-    let direct_array_paths = direct_array_paths
+    layer.direct_array_paths = std::mem::take(&mut layer.direct_array_paths)
         .into_iter()
-        .map(|path| canonicalize_layer_bookkeeping_path(&raw_value, &path, &alias_specs, shape))
+        .map(canonical)
         .collect();
-
-    Ok(Layer {
-        trace,
-        value,
-        entries,
-        coercible_string_paths,
-        indexed_array_paths,
-        indexed_array_base_lengths,
-        direct_array_paths,
-    })
-}
-
-fn canonicalize_layer_bookkeeping_path(
-    value: &Value,
-    path: &str,
-    alias_specs: &[AliasOverrideSpec],
-    shape: &Value,
-) -> String {
-    let explicit_array_segments = runtime_array_segments_for_path(value, path);
-    let runtime =
-        try_canonicalize_runtime_path_with_explicit_arrays(value, path, &explicit_array_segments)
-            .unwrap_or_else(|_| normalize_path(path));
-    let (path, _) = canonicalize_path_with_alias_specs_and_array_segments(
-        &runtime,
-        &explicit_array_segments,
-        alias_specs,
-        Some(shape),
-    );
-    path
+    layer.value = value;
+    for (parent, indices) in indexed {
+        for index in indices {
+            let index = join_path(&parent, &index.to_string());
+            let trace = path_prefixes(&index)
+                .rev()
+                .find_map(|prefix| layer.entries.get(prefix))
+                .unwrap_or(&layer.trace);
+            layer.entries.insert(index, trace.clone());
+        }
+        layer.indexed_array_paths.insert(parent);
+    }
+    Ok(aliases)
 }
 
 pub(super) fn runtime_array_segments_for_path(value: &Value, path: &str) -> BTreeSet<usize> {
@@ -126,10 +88,10 @@ pub(super) fn runtime_array_segments_for_path(value: &Value, path: &str) -> BTre
                 current = next;
             }
             Value::Array(values) => {
-                array_segments.insert(index);
                 let Ok(array_index) = segment.parse::<usize>() else {
                     break;
                 };
+                array_segments.insert(index);
                 let Some(next) = values.get(array_index) else {
                     break;
                 };

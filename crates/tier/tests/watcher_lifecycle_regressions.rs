@@ -62,6 +62,60 @@ fn shutdown_waits_for_reload(start: impl Fn(&ReloadHandle<Value>, &Path) -> Conf
     }
 }
 
+fn stop_queued_watcher(start: impl FnOnce(&ReloadHandle<Value>, &Path) -> ConfigWatcher) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    fs::write(&path, "first").unwrap();
+    let (entered, started) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let paused = Mutex::new(paused);
+    let loads = std::sync::atomic::AtomicUsize::new(0);
+    let handle = ReloadHandle::new(move || {
+        let load = loads.fetch_add(1, Ordering::Relaxed);
+        if load == 1 {
+            entered.send(()).unwrap();
+            paused
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        ConfigLoader::new(json!({"load": load})).load()
+    })
+    .unwrap();
+
+    let manual = handle.clone();
+    let manual = std::thread::spawn(move || manual.reload().unwrap());
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let watcher = start(&handle, &path);
+    fs::write(path, "second").unwrap();
+    // Give the worker time to queue behind the active loader.
+    std::thread::sleep(Duration::from_millis(50));
+    let (done, stopped) = mpsc::channel();
+    let shutdown = std::thread::spawn(move || {
+        watcher.stop();
+        done.send(()).unwrap();
+    });
+    let result = stopped.recv_timeout(Duration::from_secs(1));
+    resume.send(()).unwrap();
+    manual.join().unwrap();
+    shutdown.join().unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(handle.config()["load"], 1);
+    assert_eq!(handle.last_error(), None);
+}
+
+#[test]
+fn stopping_a_queued_polling_watcher_does_not_wait_for_a_manual_reload() {
+    stop_queued_watcher(|handle, path| handle.start_polling([path], Duration::from_millis(1)));
+}
+
+#[cfg(feature = "watch")]
+#[test]
+fn stopping_a_queued_native_watcher_does_not_wait_for_a_manual_reload() {
+    stop_queued_watcher(|handle, path| handle.start_native([path], Duration::ZERO).unwrap());
+}
+
 #[test]
 fn a_reload_callback_can_stop_its_own_watcher() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,6 +245,24 @@ fn polling_observes_same_size_replacements_with_preserved_modification_times() {
         .unwrap();
     fs::rename(replacement, path).unwrap();
     applied(&handle, &events, "other");
+    watcher.stop();
+}
+
+#[cfg(feature = "watch")]
+#[test]
+fn native_file_watch_follows_initially_missing_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("missing/subdir");
+    let path = parent.join("config");
+    let (handle, events) = handle(&path);
+    let watcher = handle
+        .start_native([&path], Duration::from_millis(10))
+        .unwrap();
+    fs::create_dir_all(parent).unwrap();
+    fs::write(&path, "first").unwrap();
+    applied(&handle, &events, "first");
+    fs::write(&path, "second").unwrap();
+    applied(&handle, &events, "second");
     watcher.stop();
 }
 

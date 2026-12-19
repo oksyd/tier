@@ -33,13 +33,9 @@ pub(super) fn render_doctor(doctor: &DoctorReport) -> String {
         let _ = writeln!(&mut output, "- {migration}");
     }
 
-    if doctor.warnings.is_empty() {
-        let _ = writeln!(&mut output, "Warnings: 0");
-    } else {
-        let _ = writeln!(&mut output, "Warnings: {}", doctor.summary.warning_count);
-        for warning in &doctor.warnings {
-            let _ = writeln!(&mut output, "- {warning}");
-        }
+    let _ = writeln!(&mut output, "Warnings: {}", doctor.summary.warning_count);
+    for warning in &doctor.warnings {
+        let _ = writeln!(&mut output, "- {warning}");
     }
 
     output
@@ -48,6 +44,6 @@ pub(super) fn render_doctor(doctor: &DoctorReport) -> String {
 pub(super) fn render_value(value: &Value) -> String {
     match value {
         Value::String(inner) => inner.clone(),
-        _ => serde_json::to_string(value).unwrap_or_else(|_| "<unrenderable>".to_owned()),
+        _ => value.to_string(),
     }
 }

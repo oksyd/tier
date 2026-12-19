@@ -6,10 +6,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use super::WatchMessage;
-use super::target::{
-    WatchTarget, absolutize_event_path, collect_watch_registrations, prepare_watch_targets,
-};
-use crate::reload::{ReloadEvent, ReloadFailure, ReloadFailurePolicy, ReloadHandle, ReloadOptions};
+use super::target::{WatchTarget, collect_watch_registrations, prepare_watch_targets};
+use crate::reload::{ReloadHandle, ReloadOptions};
 use notify::{Event, EventKind, RecommendedWatcher, Watcher};
 use std::path::PathBuf;
 
@@ -57,15 +55,13 @@ pub(super) fn run_native_watch_loop<T>(
             Err(error) => watch_error = Some(error.to_string()),
         }
         if let Some(error) = watch_error {
-            if reject_watch_error(&handle, error, &options) {
+            if handle.reject(error, &options) {
                 return;
             }
             continue;
         }
 
-        if handle.reload_with_options(&options).is_err()
-            && matches!(options.on_error, ReloadFailurePolicy::StopWatcher)
-        {
+        if !handle.reload_from_watcher(&options, &events.stopped) {
             return;
         }
     }
@@ -97,38 +93,19 @@ fn wait_for_reload<T>(
                 if event_requires_reload(&event, targets) {
                     if let Some(next) = Instant::now().checked_add(debounce) {
                         deadline = Some(next);
-                    } else if reject_watch_error(
-                        handle,
-                        "debounce duration is too large".to_owned(),
-                        options,
-                    ) {
+                    } else if handle.reject("debounce duration is too large".to_owned(), options) {
                         return false;
                     }
                 }
             }
             Ok(WatchMessage::Event(Err(error))) => {
-                if reject_watch_error(handle, format!("watch error: {error}"), options) {
+                if handle.reject(format!("watch error: {error}"), options) {
                     return false;
                 }
             }
         }
     }
     false
-}
-
-fn reject_watch_error<T>(
-    handle: &ReloadHandle<T>,
-    message: String,
-    options: &ReloadOptions,
-) -> bool {
-    let watcher_stopped = matches!(options.on_error, ReloadFailurePolicy::StopWatcher);
-    handle.record_error_message(message.clone());
-    handle.emit_event(ReloadEvent::Rejected(ReloadFailure {
-        error: message,
-        last_good_retained: true,
-        watcher_stopped,
-    }));
-    watcher_stopped
 }
 
 fn event_requires_reload(event: &Event, targets: &[WatchTarget]) -> bool {
@@ -144,7 +121,7 @@ fn event_requires_reload(event: &Event, targets: &[WatchTarget]) -> bool {
     event
         .paths
         .iter()
-        .filter_map(|path| absolutize_event_path(path))
+        .filter_map(|path| std::path::absolute(path).ok())
         .any(|path| {
             targets
                 .iter()

@@ -57,7 +57,7 @@ impl Display for UnknownField {
 pub struct LineColumn {
     /// One-based line number.
     pub line: usize,
-    /// One-based column number.
+    /// One-based column number in Unicode scalar values.
     pub column: usize,
 }
 

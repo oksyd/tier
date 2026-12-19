@@ -9,7 +9,7 @@ use super::super::ConfigMetadata;
 
 impl ConfigMetadata {
     pub(crate) fn validate_paths(&self) -> Result<(), ConfigError> {
-        let _ = self.env_overrides()?;
+        self.env_override_specs()?;
 
         for field in &self.fields {
             validate_field(self, field)?;

@@ -1,34 +1,17 @@
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
-use crate::error::ValidationError;
-use crate::metadata::{ValidationRule, ValidationValue};
-use crate::value::values_equal;
+use crate::metadata::ValidationRule;
 
-use super::super::error::validation_error;
-
-pub(super) fn validate_non_empty(
-    path: &str,
-    actual: &Value,
-    rule: &ValidationRule,
-    secret_paths: &BTreeSet<String>,
-) -> Option<ValidationError> {
-    let is_empty = match actual {
+pub(super) fn is_empty(actual: &Value) -> bool {
+    match actual {
         Value::String(value) => value.is_empty(),
         Value::Array(values) => values.is_empty(),
         Value::Object(values) => values.is_empty(),
         _ => false,
-    };
-    is_empty.then(|| validation_error(path, actual, rule, secret_paths, "must not be empty", None))
+    }
 }
 
-pub(super) fn validate_count_bound(
-    path: &str,
-    actual: &Value,
-    rule: &ValidationRule,
-    secret_paths: &BTreeSet<String>,
-) -> Option<ValidationError> {
+pub(super) fn count_bound_error(actual: &Value, rule: &ValidationRule) -> Option<(String, usize)> {
     let (observed, limit, label, type_error) = match rule {
         ValidationRule::MinLength(limit) | ValidationRule::MaxLength(limit) => (
             match actual {
@@ -71,89 +54,5 @@ pub(super) fn validate_count_bound(
         ),
         None => type_error.to_owned(),
     };
-    Some(validation_error(
-        path,
-        actual,
-        rule,
-        secret_paths,
-        &message,
-        Some(Value::Number(
-            u64::try_from(limit).unwrap_or(u64::MAX).into(),
-        )),
-    ))
-}
-
-pub(super) fn validate_one_of(
-    path: &str,
-    actual: &Value,
-    rule: &ValidationRule,
-    secret_paths: &BTreeSet<String>,
-    values: &[ValidationValue],
-) -> Option<ValidationError> {
-    if values.iter().any(|value| values_equal(&value.0, actual)) {
-        return None;
-    }
-
-    let sensitive = secret_paths
-        .iter()
-        .any(|secret| crate::path::path_overlaps_pattern(path, secret));
-    let message = if sensitive {
-        "must be one of the configured allowed values".to_owned()
-    } else {
-        format!(
-            "must be one of {}",
-            values
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-
-    Some(validation_error(
-        path,
-        actual,
-        rule,
-        secret_paths,
-        &message,
-        Some(Value::Array(
-            values.iter().map(|value| value.0.clone()).collect(),
-        )),
-    ))
-}
-
-pub(super) fn validate_unique_items(
-    path: &str,
-    actual: &Value,
-    rule: &ValidationRule,
-    secret_paths: &BTreeSet<String>,
-) -> Option<ValidationError> {
-    match actual {
-        Value::Array(values) => values
-            .iter()
-            .enumerate()
-            .any(|(index, value)| {
-                values[..index]
-                    .iter()
-                    .any(|existing| values_equal(existing, value))
-            })
-            .then(|| {
-                validation_error(
-                    path,
-                    actual,
-                    rule,
-                    secret_paths,
-                    "items must be unique",
-                    Some(Value::Bool(true)),
-                )
-            }),
-        _ => Some(validation_error(
-            path,
-            actual,
-            rule,
-            secret_paths,
-            "must be an array to apply unique-items validation",
-            Some(Value::Bool(true)),
-        )),
-    }
+    Some((message, limit))
 }

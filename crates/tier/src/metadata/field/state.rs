@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::super::FieldMetadata;
@@ -13,30 +14,33 @@ impl FieldMetadata {
     }
 
     pub(crate) fn try_map_paths<E>(
-        &mut self,
+        &self,
         map: impl Fn(&str, &BTreeSet<usize>) -> Result<String, E>,
-    ) -> Result<(), E> {
+    ) -> Result<Cow<'_, Self>, E> {
+        let mut field = Cow::Borrowed(self);
         let path = map(&self.path, &self.path_explicit_array_segments)?;
-        let mut mapped_aliases = Vec::with_capacity(self.aliases.len());
-        let mut mapped_intents = std::collections::BTreeMap::new();
+        if path != self.path {
+            field.to_mut().path = path;
+        }
 
-        for alias in &self.aliases {
+        let empty = BTreeSet::new();
+        for (index, alias) in self.aliases.iter().enumerate() {
             let intent = self
                 .alias_explicit_array_segments
                 .get(alias)
-                .cloned()
-                .unwrap_or_default();
-            let mapped = map(alias, &intent)?;
-            if !intent.is_empty() {
-                mapped_intents.insert(mapped.clone(), intent);
+                .unwrap_or(&empty);
+            let mapped = map(alias, intent)?;
+            if mapped != *alias {
+                let field = field.to_mut();
+                if let Some(indices) = field.alias_explicit_array_segments.remove(alias) {
+                    field
+                        .alias_explicit_array_segments
+                        .insert(mapped.clone(), indices);
+                }
+                field.aliases[index] = mapped;
             }
-            mapped_aliases.push(mapped);
         }
-
-        self.path = path;
-        self.aliases = mapped_aliases;
-        self.alias_explicit_array_segments = mapped_intents;
-        Ok(())
+        Ok(field)
     }
 }
 
@@ -46,16 +50,18 @@ mod tests {
 
     #[test]
     fn mapping_paths_keeps_alias_array_intent_keyed_by_the_mapped_alias() {
-        let mut field = FieldMetadata::new("users[00].password").alias("users[00].legacyPassword");
+        let declared = FieldMetadata::new("users[0].groups.00.password")
+            .alias("users[0].groups.00.legacyPassword");
 
-        field
+        let field = declared
             .try_map_paths(|path, _| Ok::<_, ()>(path.replace(".00.", ".0.")))
             .expect("path mapping succeeds");
 
-        assert_eq!(field.path, "users.0.password");
-        assert_eq!(field.aliases, ["users.0.legacyPassword"]);
+        assert_eq!(declared.path, "users.0.groups.00.password");
+        assert_eq!(field.path, "users.0.groups.0.password");
+        assert_eq!(field.aliases, ["users.0.groups.0.legacyPassword"]);
         assert_eq!(
-            field.alias_explicit_array_segments["users.0.legacyPassword"],
+            field.alias_explicit_array_segments["users.0.groups.0.legacyPassword"],
             std::collections::BTreeSet::from([1])
         );
     }

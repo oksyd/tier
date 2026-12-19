@@ -10,22 +10,13 @@ pub enum ReloadFailurePolicy {
     StopWatcher,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// Options controlling watcher-side reload behavior.
 pub struct ReloadOptions {
     /// Behavior applied after a failed reload or native watcher error.
     pub on_error: ReloadFailurePolicy,
     /// Whether to emit success events even when the effective configuration did not change.
     pub emit_unchanged: bool,
-}
-
-impl Default for ReloadOptions {
-    fn default() -> Self {
-        Self {
-            on_error: ReloadFailurePolicy::KeepLastGood,
-            emit_unchanged: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

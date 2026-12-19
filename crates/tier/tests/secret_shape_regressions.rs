@@ -67,6 +67,19 @@ fn future_secret_array_paths_remain_valid_when_new_array_is_empty() {
 }
 
 #[test]
+fn decoder_errors_use_array_indices_introduced_by_custom_layers() {
+    let error = ConfigLoader::new(json!({}))
+        .layer(Layer::custom("data", json!({"users":[{"credentials":{}}]})).unwrap())
+        .secret_path("users.00.credentials")
+        .env_decoder("users.0.credentials", EnvDecoder::KeyValueMap)
+        .env(EnvSource::from_pairs([("APP_USERS__0__CREDENTIALS", "private-token")]).prefix("APP"))
+        .load()
+        .unwrap_err();
+    assert!(error.to_string().contains("APP_USERS__0__CREDENTIALS"));
+    assert!(!format!("{error:?}").contains("private-token"));
+}
+
+#[test]
 fn preparation_errors_redact_secret_aliases_when_another_secret_changes_shape() {
     let error = ConfigLoader::new(json!({"token": {}, "items": {"old": "public"}}))
         .secret_path("old_token")

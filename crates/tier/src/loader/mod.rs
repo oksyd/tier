@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
 
 use serde_json::Value;
 
@@ -15,6 +14,7 @@ mod env;
 mod env_decoder;
 mod file;
 mod indexed_array;
+mod input;
 mod layer;
 mod load;
 mod loaded;
@@ -26,7 +26,6 @@ mod path;
 mod policy;
 #[cfg(feature = "schema")]
 mod schema_secrets;
-mod secret_path;
 mod source;
 mod trace;
 mod unknown;
@@ -42,10 +41,8 @@ pub use self::loaded::LoadedConfig;
 pub use self::migration::{
     ConfigMigration, ConfigMigrationKind, MigrationConflictPolicy, UnknownFieldPolicy,
 };
-pub(crate) use self::path::{record_direct_array_state, record_indexed_array_state};
-use self::secret_path::SecretPathSpec;
+pub(crate) use self::path::{ensure_path_safe_keys, invalid_concrete_path_segment};
 pub use self::source::{SourceKind, SourceTrace};
-pub(crate) use self::trace::is_secret_path;
 
 type Normalizer = Box<dyn Fn(&mut Value) -> Result<(), String> + Send + Sync>;
 type Validator<T> = Box<dyn Fn(&T) -> Result<(), ValidationErrors> + Send + Sync>;
@@ -106,11 +103,11 @@ struct LoadOptions<T> {
     defaults_are_typed: bool,
     files: Vec<FileSource>,
     env_sources: Vec<EnvSource>,
-    args_source: Option<ArgsSource>,
+    args_sources: Vec<ArgsSource>,
     custom_layers: Vec<PendingCustomLayer>,
     typed_arg_layers: Vec<DeferredPatchLayer>,
     metadata: ConfigMetadata,
-    secret_paths: BTreeSet<SecretPathSpec>,
+    secret_paths: BTreeSet<String>,
     #[cfg(feature = "schema")]
     secret_schema: Option<Value>,
     normalizers: Vec<NamedNormalizer>,
@@ -120,5 +117,4 @@ struct LoadOptions<T> {
     env_decoders: BTreeMap<String, RegisteredEnvDecoder>,
     config_version: Option<(String, u32)>,
     migrations: Vec<ConfigMigration>,
-    target: PhantomData<fn() -> T>,
 }

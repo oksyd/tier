@@ -3,94 +3,81 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::error::ConfigError;
-use crate::metadata::ConfigMetadata;
 use crate::report::ConfigReport;
 
 use crate::loader::canonical::{
-    canonicalize_metadata_against_value, canonicalize_secret_path_against_value,
+    canonicalize_secret_paths_against_value, canonicalize_value_paths, resolve_metadata_paths,
 };
-use crate::loader::indexed_array::validate_indexed_array_paths;
-use crate::loader::merge::{MergeEffects, ensure_root_object, merge_layer};
+use crate::loader::merge::ensure_root_object;
 use crate::loader::path::ensure_path_safe_keys;
-use crate::loader::policy::enforce_source_policies;
-use crate::loader::secret_path::SecretPathSpec;
-use crate::loader::trace::{record_deprecation_warnings, record_diff_steps, record_layer_steps};
-use crate::loader::{Layer, NamedNormalizer, SourceKind, SourceTrace};
+use crate::loader::policy::enforce_source_policy;
+use crate::loader::{LoadOptions, SourceKind, SourceTrace};
+use crate::metadata::MetadataPathSpec;
+use crate::path::{array_paths_in, value_changes};
 
-pub(super) struct MergedLayers {
-    pub(super) merged: Value,
-    pub(super) string_coercion_paths: BTreeSet<String>,
-}
-
-pub(super) fn merge_layers_into_report(
-    layers: Vec<Layer>,
-    defaults_value: Value,
-    metadata: &ConfigMetadata,
-    report: &mut ConfigReport,
-) -> Result<MergedLayers, ConfigError> {
-    let mut merged = defaults_value;
-    ensure_root_object(&merged)?;
-
-    let mut string_coercion_paths = BTreeSet::new();
-    for mut layer in layers {
-        validate_indexed_array_paths(&merged, &layer)?;
-        layer.expand_entry_traces();
-        let effects = if matches!(layer.trace.kind, SourceKind::Default) {
-            MergeEffects::default()
-        } else {
-            merge_layer(&mut merged, &layer, metadata)?
-        };
-        effects.update_coercion_paths(&mut string_coercion_paths, &layer);
-        effects.align_trace_layer(&mut layer);
-        enforce_source_policies(&layer, &effects, metadata)?;
-        record_deprecation_warnings(report, &layer, metadata);
-        report.record_source(layer.trace.clone());
-        record_layer_steps(report, &layer);
-    }
-
-    Ok(MergedLayers {
-        merged,
-        string_coercion_paths,
-    })
-}
-
-pub(super) fn run_normalizers(
-    normalizers: Vec<NamedNormalizer>,
+pub(super) fn run_normalizers<T>(
+    options: &LoadOptions<T>,
     config: &mut Value,
-    metadata: &mut ConfigMetadata,
-    pending_secret_paths: &BTreeSet<SecretPathSpec>,
+    pending_secret_paths: &BTreeSet<MetadataPathSpec>,
     string_coercion_paths: &mut BTreeSet<String>,
     report: &mut ConfigReport,
 ) -> Result<(), ConfigError> {
-    if normalizers.is_empty() {
-        return Ok(());
-    }
-    for normalizer in normalizers {
+    let metadata = &options.metadata;
+    for normalizer in &options.normalizers {
         let before = config.clone();
         (normalizer.run)(config).map_err(|message| ConfigError::Normalize {
             name: normalizer.name.clone(),
-            message,
+            // A hook sees the entire document and reports no field path.
+            message: report.redact_diagnostic_message("", message),
         })?;
-        string_coercion_paths.retain(|path| {
-            crate::path::get_value_at_path(&before, path)
-                == crate::path::get_value_at_path(config, path)
-        });
         ensure_root_object(config)?;
         ensure_path_safe_keys(config, "")?;
-
-        *metadata = canonicalize_metadata_against_value(std::mem::take(metadata), config)?;
-        report.extend_secret_paths(pending_secret_paths.iter().filter_map(|spec| {
-            // Registrations were validated against the input layers. A normalizer
-            // may change a container's shape, making an old secret path inapplicable
-            // to the new value; retain that path to protect historical traces.
-            canonicalize_secret_path_against_value(spec, config, metadata).ok()
-        }));
+        let aliases = resolve_metadata_paths(metadata, config)?;
+        canonicalize_value_paths(config, &aliases)?;
 
         let trace = SourceTrace::new(SourceKind::Normalization, normalizer.name.clone());
         report.record_source(trace.clone());
-        record_diff_steps(report, &before, config, &trace);
+        // Changing 7.0 to 7 affects typed deserialization even though the numbers compare equal.
+        let changes = value_changes(&before, config, Value::eq);
+        if changes.is_empty() {
+            continue;
+        }
+
+        #[cfg(feature = "schema")]
+        if let Some(schema) = &options.secret_schema {
+            report.extend_secret_paths(crate::loader::schema_secrets::secret_paths_for_value(
+                schema, config,
+            ));
+        }
+        report.extend_secret_paths(
+            pending_secret_paths
+                .iter()
+                .filter_map(|spec| {
+                    // Registrations were validated against the input layers. A normalizer
+                    // may change a container's shape, making an old secret path inapplicable
+                    // to the new value; retain that path to protect historical traces.
+                    canonicalize_secret_paths_against_value(spec, config, &aliases).ok()
+                })
+                .flatten(),
+        );
+
+        report.replace_alias_overrides(aliases);
+        report.record_value(String::new(), Some(config), &trace);
+        // A removed array index and a new object key can share a dotted path.
+        let check_sources = metadata.has_source_policies();
+        let old_array = array_paths_in(&before);
+        let new_array = array_paths_in(config);
+        for (path, (old, value)) in changes {
+            if check_sources && old.is_some() {
+                enforce_source_policy(&path, &trace, metadata, &old_array)?;
+            }
+            if check_sources && value.is_some() {
+                enforce_source_policy(&path, &trace, metadata, &new_array)?;
+            }
+            string_coercion_paths.remove(&path);
+            report.record_value(path, value, &trace);
+        }
     }
 
-    report.replace_alias_overrides(metadata.alias_lookup_overrides()?);
     Ok(())
 }

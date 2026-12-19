@@ -1,85 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use serde_json::Value;
-
-use crate::metadata::ConfigMetadata;
-use crate::path::{
-    collect_diff_paths, get_value_at_path, path_overlaps_pattern, path_starts_with_pattern,
-    redact_value,
-};
-use crate::report::{ConfigReport, ConfigWarning, DeprecatedField, ResolutionStep};
-use crate::value::values_equal;
+use crate::metadata::{ConfigMetadata, FieldMetadata};
+use crate::path::{get_value_at_path, path_prefixes};
+use crate::report::{ConfigReport, ConfigWarning, DeprecatedField};
 
 use super::{Layer, SourceKind, SourceTrace};
 
 pub(super) fn record_layer_steps(report: &mut ConfigReport, layer: &Layer) {
-    report.record_step(
-        String::new(),
-        ResolutionStep {
-            source: layer.trace.clone(),
-            value: redact_value(&layer.value, "", report.secret_paths()),
-            redacted: path_contains_secret(report.secret_paths(), ""),
-        },
-    );
-
+    report.record_value(String::new(), Some(&layer.value), &layer.trace);
     for (path, trace) in &layer.entries {
         if let Some(value) = get_value_at_path(&layer.value, path) {
-            let redacted = path_contains_secret(report.secret_paths(), path);
-            let rendered = redact_value(value, path, report.secret_paths());
-            report.record_step(
-                path.clone(),
-                ResolutionStep {
-                    source: trace.clone(),
-                    value: rendered,
-                    redacted,
-                },
-            );
+            report.record_value(path.clone(), Some(value), trace);
         }
-    }
-}
-
-pub(super) fn record_diff_steps(
-    report: &mut ConfigReport,
-    before: &Value,
-    after: &Value,
-    trace: &SourceTrace,
-) {
-    if !values_equal(before, after) {
-        report.record_step(
-            String::new(),
-            ResolutionStep {
-                source: trace.clone(),
-                value: redact_value(after, "", report.secret_paths()),
-                redacted: path_contains_secret(report.secret_paths(), ""),
-            },
-        );
-    }
-
-    let mut paths = Vec::new();
-    collect_diff_paths(before, after, "", &mut paths);
-    paths.sort();
-    paths.dedup();
-
-    for path in paths {
-        let after_value = get_value_at_path(after, &path);
-        let removed = after_value.is_none() && get_value_at_path(before, &path).is_some();
-        if !removed && after_value.is_none() {
-            continue;
-        }
-
-        let redacted = path_contains_secret(report.secret_paths(), &path);
-        let rendered = match after_value {
-            Some(value) => redact_value(value, &path, report.secret_paths()),
-            None => Value::Null,
-        };
-        report.record_step(
-            path,
-            ResolutionStep {
-                source: trace.clone(),
-                value: rendered,
-                redacted,
-            },
-        );
     }
 }
 
@@ -89,24 +21,17 @@ pub(in crate::loader) fn record_layer_entry_traces(
     aggregate_name: &str,
     exact_name: &str,
     path: &str,
-    segments: &[&str],
 ) {
-    entries.insert(
-        path.to_owned(),
-        SourceTrace::new(kind, exact_name.to_owned()),
-    );
-
-    let mut prefix = String::new();
-    for segment in segments {
-        if !prefix.is_empty() {
-            prefix.push('.');
-        }
-        prefix.push_str(segment);
-        let entry = entries
-            .entry(prefix.clone())
-            .or_insert_with(|| SourceTrace::new(kind, exact_name.to_owned()));
-        if prefix != path && entry.name != exact_name {
-            *entry = SourceTrace::new(kind, aggregate_name.to_owned());
+    for prefix in path_prefixes(path) {
+        if prefix == path {
+            entries.insert(path.to_owned(), SourceTrace::new(kind, exact_name));
+        } else {
+            let trace = entries
+                .entry(prefix.to_owned())
+                .or_insert_with(|| SourceTrace::new(kind, exact_name));
+            if trace.name != exact_name {
+                aggregate_name.clone_into(&mut trace.name);
+            }
         }
     }
 }
@@ -116,32 +41,23 @@ pub(super) fn record_deprecation_warnings(
     layer: &Layer,
     metadata: &ConfigMetadata,
 ) {
-    if matches!(layer.trace.kind, SourceKind::Default) {
+    if layer.trace.kind == SourceKind::Default
+        || !metadata
+            .fields()
+            .iter()
+            .any(|field| field.deprecated.is_some())
+    {
         return;
     }
 
+    let is_array = crate::path::array_paths_in(&layer.value);
     for (path, source) in &layer.entries {
-        if let Some(note) = metadata
-            .effective_field_for(path)
-            .and_then(|field| field.deprecated)
-        {
+        if let Some(note) = metadata.property_at(path, &is_array, FieldMetadata::deprecation_note) {
             report.record_warning(ConfigWarning::DeprecatedField(
                 DeprecatedField::new(path)
                     .with_source(Some(source.clone()))
-                    .with_note(Some(note)),
+                    .with_note(Some(note.to_owned())),
             ));
         }
     }
-}
-
-pub(crate) fn is_secret_path(secret_paths: &BTreeSet<String>, path: &str) -> bool {
-    secret_paths
-        .iter()
-        .any(|secret| path_starts_with_pattern(path, secret))
-}
-
-fn path_contains_secret(secret_paths: &BTreeSet<String>, path: &str) -> bool {
-    secret_paths
-        .iter()
-        .any(|secret| path_overlaps_pattern(path, secret))
 }

@@ -1,149 +1,70 @@
 use serde_json::Value;
 
-use crate::path::{join_path, normalize_path, parse_array_index_segment};
+use crate::metadata::MetadataPathSpec;
+use crate::path::{
+    canonicalize_runtime_path, collect_matching_values, get_value_at_path, path_prefixes,
+};
 
-pub(super) fn collect_matching_values<'a>(
-    value: &'a Value,
-    path: &str,
-) -> Vec<(String, &'a Value)> {
-    let normalized = normalize_path(path);
-    if normalized.is_empty() {
-        return Vec::new();
-    }
-
-    let segments = normalized.split('.').collect::<Vec<_>>();
-    let mut matches = Vec::new();
-    collect_matching_values_recursive(value, "", &segments, 0, &mut matches);
-    matches
-}
-
-pub(super) fn bind_required_paths(
-    trigger_pattern: &str,
-    matched_path: &str,
-    requires: &[String],
-) -> Option<Vec<String>> {
-    let bindings = wildcard_bindings(trigger_pattern, matched_path)?;
-    Some(
-        requires
-            .iter()
-            .map(|path| apply_wildcard_bindings(path, &bindings))
-            .collect(),
-    )
-}
-
-pub(super) fn present_paths(value: &Value, paths: &[String]) -> Vec<String> {
-    paths
-        .iter()
-        .filter(|path| path_is_present(value, path))
-        .cloned()
-        .collect()
-}
-
-pub(super) fn missing_paths(value: &Value, paths: &[String]) -> Vec<String> {
-    paths
-        .iter()
-        .filter(|path| !path_is_present(value, path))
-        .cloned()
-        .collect()
-}
-
-pub(super) fn is_present_value(value: &Value) -> bool {
-    !matches!(value, Value::Null)
-}
-
-fn wildcard_bindings(pattern: &str, matched_path: &str) -> Option<Vec<String>> {
-    let pattern_segments = pattern
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let path_segments = matched_path
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-
-    if pattern_segments.len() != path_segments.len() {
-        return None;
-    }
-
-    let mut bindings = Vec::new();
-    for (expected, actual) in pattern_segments.iter().zip(path_segments.iter()) {
-        if *expected == "*" {
-            bindings.push((*actual).to_owned());
-        } else if expected != actual {
-            return None;
-        }
-    }
-
-    Some(bindings)
-}
-
-fn apply_wildcard_bindings(pattern: &str, bindings: &[String]) -> String {
-    let mut binding_index = 0;
-    pattern
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            if segment == "*" {
-                let resolved = bindings
-                    .get(binding_index)
-                    .cloned()
-                    .unwrap_or_else(|| "*".to_owned());
-                binding_index += 1;
-                resolved
-            } else {
-                segment.to_owned()
-            }
+// Only a common collection binds a group check. Independent alternatives such
+// as primary.*.port and fallback.*.port retain their document-wide meaning.
+pub(super) fn shared_wildcard_parent(paths: &[MetadataPathSpec]) -> Option<&str> {
+    path_prefixes(&paths.first()?.path)
+        .filter(|prefix| *prefix == "*" || prefix.ends_with(".*"))
+        .take_while(|prefix| {
+            paths.iter().all(|spec| {
+                spec.path
+                    .strip_prefix(*prefix)
+                    .is_some_and(|tail| tail.starts_with('.'))
+            })
         })
-        .collect::<Vec<_>>()
-        .join(".")
+        .last()
 }
 
-fn collect_matching_values_recursive<'a>(
-    value: &'a Value,
-    current: &str,
-    segments: &[&str],
-    index: usize,
-    matches: &mut Vec<(String, &'a Value)>,
-) {
-    if index == segments.len() {
-        matches.push((current.to_owned(), value));
-        return;
+pub(super) fn bind_paths(
+    value: &Value,
+    pattern: &str,
+    matched_path: &str,
+    paths: &[MetadataPathSpec],
+) -> Vec<String> {
+    let captures = pattern
+        .split('.')
+        .zip(matched_path.split('.'))
+        .filter_map(|(pattern, value)| (pattern == "*").then_some(value));
+    let mut bound = Vec::with_capacity(paths.len());
+    for spec in paths {
+        let mut captures = captures.clone();
+        let mut path = if spec.path.contains('*') {
+            spec.path
+                .split('.')
+                .map(|segment| {
+                    if segment == "*" {
+                        captures.next().unwrap_or(segment)
+                    } else {
+                        segment
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(".")
+        } else {
+            spec.path.clone()
+        };
+        // A dotted numeric segment below a wildcard may address an array
+        // in one branch and a literal map key in another.
+        if path.contains(".0") {
+            path = canonicalize_runtime_path(value, &path);
+        }
+        if !bound.contains(&path) {
+            bound.push(path);
+        }
     }
-
-    let segment = segments[index];
-    match (segment, value) {
-        ("*", Value::Object(map)) => {
-            for (key, child) in map {
-                let next = join_path(current, key);
-                collect_matching_values_recursive(child, &next, segments, index + 1, matches);
-            }
-        }
-        ("*", Value::Array(values)) => {
-            for (child_index, child) in values.iter().enumerate() {
-                let next = join_path(current, &child_index.to_string());
-                collect_matching_values_recursive(child, &next, segments, index + 1, matches);
-            }
-        }
-        (_, Value::Object(map)) => {
-            if let Some(child) = map.get(segment) {
-                let next = join_path(current, segment);
-                collect_matching_values_recursive(child, &next, segments, index + 1, matches);
-            }
-        }
-        (_, Value::Array(values)) => {
-            if let Ok(child_index) = parse_array_index_segment(segment)
-                && let Some(child) = values.get(child_index)
-            {
-                let next = join_path(current, segment);
-                collect_matching_values_recursive(child, &next, segments, index + 1, matches);
-            }
-        }
-        _ => {}
-    }
+    bound
 }
 
-fn path_is_present(value: &Value, path: &str) -> bool {
+pub(super) fn path_is_present(value: &Value, path: &str) -> bool {
+    if !path.split('.').any(|segment| segment == "*") {
+        return get_value_at_path(value, path).is_some_and(|value| !value.is_null());
+    }
     collect_matching_values(value, path)
-        .iter()
-        .any(|(_, value)| is_present_value(value))
+        .into_iter()
+        .any(|(_, value)| !value.is_null())
 }

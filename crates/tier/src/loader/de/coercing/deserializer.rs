@@ -1,5 +1,7 @@
 use crate::loader::de::ValueDeError;
-use serde::de::{Deserializer, IntoDeserializer, Visitor, value::MapAccessDeserializer};
+use serde::de::{
+    Deserialize, Deserializer, Error as _, IntoDeserializer, Visitor, value::MapAccessDeserializer,
+};
 use serde_json::Value;
 
 use crate::path::join_path;
@@ -9,15 +11,20 @@ use super::model::CoercingDeserializer;
 use super::scalar;
 
 macro_rules! deserialize_number_from_value {
-    ($method:ident, $visit:ident, $ty:ty, $parse:ident) => {
+    ($method:ident, $visit:ident, $ty:ty $(, $check:ident)?) => {
         fn $method<V>(self, visitor: V) -> Result<V::Value, Self::Error>
         where
             V: Visitor<'de>,
         {
-            scalar::$parse::<_, $ty, _>(&self, visitor, |visitor, value| {
-                self.record_coerced_value(&value);
-                visitor.$visit(value)
-            })
+            let value = match self.value {
+                Value::Number(number) => <$ty>::deserialize(number).ok(),
+                _ => self.coercible_string().and_then(|raw| raw.trim().parse::<$ty>().ok()),
+            }
+            $(.filter(|value| value.$check()))?
+            .ok_or_else(|| self.invalid_type(&visitor))?;
+            // Validation and reports must see the same number as the typed field.
+            self.record_coerced_value(serde_json::to_value(value).map_err(ValueDeError::custom)?);
+            visitor.$visit(value)
         }
     };
 }
@@ -35,26 +42,19 @@ where
         match self.value {
             Value::Null => visitor.visit_unit(),
             Value::Bool(value) => visitor.visit_bool(*value),
-            Value::Number(number) => {
-                if let Some(value) = number.as_i64() {
-                    visitor.visit_i64(value)
-                } else if let Some(value) = number.as_u64() {
-                    visitor.visit_u64(value)
-                } else if let Some(value) = number.as_f64() {
-                    visitor.visit_f64(value)
-                } else {
-                    Err(self.invalid_type(&visitor))
-                }
+            Value::Number(number) => number
+                .deserialize_any(visitor)
+                .map_err(ValueDeError::custom),
+            Value::String(value) => {
+                // Flatten can report a borrowed string's type error at its parent.
+                self.context
+                    .buffered_strings
+                    .borrow_mut()
+                    .push((value.as_ptr().addr(), self.path));
+                visitor.visit_borrowed_str(value)
             }
-            Value::String(value) => visitor.visit_borrowed_str(value),
-            Value::Array(values) => visitor.visit_seq(CoercingSeqAccess::new(
-                values.iter().enumerate(),
-                self.path,
-                self.context,
-            )),
-            Value::Object(map) => {
-                visitor.visit_map(CoercingMapAccess::new(map.iter(), self.path, self.context))
-            }
+            Value::Array(_) => self.deserialize_seq(visitor),
+            Value::Object(_) => self.deserialize_map(visitor),
         }
     }
 
@@ -62,34 +62,29 @@ where
     where
         V: Visitor<'de>,
     {
-        if let Some(raw) = self.coercible_string() {
-            return match scalar::parse_bool(raw) {
-                Some(value) => {
-                    self.record_coerced_value(&value);
-                    visitor.visit_bool(value)
-                }
-                None => Err(self.invalid_string_type(raw, &visitor)),
-            };
+        if let Value::Bool(value) = self.value {
+            return visitor.visit_bool(*value);
         }
-
-        match self.value {
-            Value::Bool(value) => visitor.visit_bool(*value),
-            _ => Err(self.invalid_type(&visitor)),
-        }
+        let value = self
+            .coercible_string()
+            .and_then(scalar::parse_bool)
+            .ok_or_else(|| self.invalid_type(&visitor))?;
+        self.record_coerced_value(Value::Bool(value));
+        visitor.visit_bool(value)
     }
 
-    deserialize_number_from_value!(deserialize_i8, visit_i8, i8, deserialize_integer);
-    deserialize_number_from_value!(deserialize_i16, visit_i16, i16, deserialize_integer);
-    deserialize_number_from_value!(deserialize_i32, visit_i32, i32, deserialize_integer);
-    deserialize_number_from_value!(deserialize_i64, visit_i64, i64, deserialize_integer);
-    deserialize_number_from_value!(deserialize_i128, visit_i128, i128, deserialize_integer);
-    deserialize_number_from_value!(deserialize_u8, visit_u8, u8, deserialize_integer);
-    deserialize_number_from_value!(deserialize_u16, visit_u16, u16, deserialize_integer);
-    deserialize_number_from_value!(deserialize_u32, visit_u32, u32, deserialize_integer);
-    deserialize_number_from_value!(deserialize_u64, visit_u64, u64, deserialize_integer);
-    deserialize_number_from_value!(deserialize_u128, visit_u128, u128, deserialize_integer);
-    deserialize_number_from_value!(deserialize_f32, visit_f32, f32, deserialize_float);
-    deserialize_number_from_value!(deserialize_f64, visit_f64, f64, deserialize_float);
+    deserialize_number_from_value!(deserialize_i8, visit_i8, i8);
+    deserialize_number_from_value!(deserialize_i16, visit_i16, i16);
+    deserialize_number_from_value!(deserialize_i32, visit_i32, i32);
+    deserialize_number_from_value!(deserialize_i64, visit_i64, i64);
+    deserialize_number_from_value!(deserialize_i128, visit_i128, i128);
+    deserialize_number_from_value!(deserialize_u8, visit_u8, u8);
+    deserialize_number_from_value!(deserialize_u16, visit_u16, u16);
+    deserialize_number_from_value!(deserialize_u32, visit_u32, u32);
+    deserialize_number_from_value!(deserialize_u64, visit_u64, u64);
+    deserialize_number_from_value!(deserialize_u128, visit_u128, u128);
+    deserialize_number_from_value!(deserialize_f32, visit_f32, f32, is_finite);
+    deserialize_number_from_value!(deserialize_f64, visit_f64, f64, is_finite);
 
     fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
@@ -100,9 +95,7 @@ where
         };
         let mut chars = value.chars();
         match (chars.next(), chars.next()) {
-            (Some(ch), None) => visitor.visit_char(ch).inspect(|_| {
-                self.record_coerced_value(value);
-            }),
+            (Some(ch), None) => visitor.visit_char(ch),
             _ => Err(self.invalid_type(&visitor)),
         }
     }
@@ -112,9 +105,7 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::String(value) => visitor.visit_borrowed_str(value).inspect(|_| {
-                self.record_coerced_value(value);
-            }),
+            Value::String(value) => visitor.visit_borrowed_str(value),
             _ => Err(self.invalid_type(&visitor)),
         }
     }
@@ -124,9 +115,7 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::String(value) => visitor.visit_string(value.clone()).inspect(|_| {
-                self.record_coerced_value(value);
-            }),
+            Value::String(value) => visitor.visit_string(value.clone()),
             _ => Err(self.invalid_type(&visitor)),
         }
     }
@@ -136,10 +125,8 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::String(value) => visitor.visit_borrowed_bytes(value.as_bytes()).inspect(|_| {
-                self.record_coerced_value(value);
-            }),
-            _ => Err(self.invalid_type(&visitor)),
+            Value::String(value) => visitor.visit_borrowed_bytes(value.as_bytes()),
+            _ => self.deserialize_seq(visitor),
         }
     }
 
@@ -148,14 +135,8 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::String(value) => {
-                visitor
-                    .visit_byte_buf(value.as_bytes().to_vec())
-                    .inspect(|_| {
-                        self.record_coerced_value(value);
-                    })
-            }
-            _ => Err(self.invalid_type(&visitor)),
+            Value::String(value) => visitor.visit_byte_buf(value.as_bytes().to_vec()),
+            _ => self.deserialize_seq(visitor),
         }
     }
 
@@ -163,14 +144,8 @@ where
     where
         V: Visitor<'de>,
     {
-        if matches!(self.value, Value::Null) {
-            return visitor.visit_none();
-        }
-
-        if let Some(raw) = self.coercible_string()
-            && raw.trim() == "null"
-        {
-            self.record_coerced_value(&Value::Null);
+        if self.is_null() {
+            self.record_coerced_value(Value::Null);
             return visitor.visit_none();
         }
 
@@ -181,14 +156,8 @@ where
     where
         V: Visitor<'de>,
     {
-        if matches!(self.value, Value::Null) {
-            return visitor.visit_unit();
-        }
-
-        if let Some(raw) = self.coercible_string()
-            && raw.trim() == "null"
-        {
-            self.record_coerced_value(&Value::Null);
+        if self.is_null() {
+            self.record_coerced_value(Value::Null);
             return visitor.visit_unit();
         }
 
@@ -235,13 +204,15 @@ where
     where
         V: Visitor<'de>,
     {
-        if let Value::Array(values) = self.value {
-            for index in 0..len {
-                self.record_known_path(&join_path(&self.path, &index.to_string()));
-            }
-            for index in len..values.len() {
-                self.record_ignored_path(&join_path(&self.path, &index.to_string()));
-            }
+        if let Some(fields) = self.context.unknown_fields
+            && let Value::Array(values) = self.value
+        {
+            let path = |index: usize| join_path(&self.path, &index.to_string());
+            fields.known.borrow_mut().extend((0..len).map(path));
+            fields
+                .ignored
+                .borrow_mut()
+                .extend((len..values.len()).map(path));
         }
         self.deserialize_seq(visitor)
     }
@@ -279,8 +250,11 @@ where
     where
         V: Visitor<'de>,
     {
-        for field in fields {
-            self.record_known_path(&join_path(&self.path, field));
+        if let Some(paths) = self.context.unknown_fields {
+            paths
+                .known
+                .borrow_mut()
+                .extend(fields.iter().map(|key| join_path(&self.path, key)));
         }
         self.deserialize_map(visitor)
     }
@@ -295,11 +269,7 @@ where
         V: Visitor<'de>,
     {
         match self.value {
-            Value::String(value) => visitor
-                .visit_enum(value.as_str().into_deserializer())
-                .inspect(|_| {
-                    self.record_coerced_value(value);
-                }),
+            Value::String(value) => visitor.visit_enum(value.as_str().into_deserializer()),
             Value::Object(map) if map.len() == 1 => visitor.visit_enum(MapAccessDeserializer::new(
                 CoercingMapAccess::new(map.iter(), self.path, self.context),
             )),
@@ -321,7 +291,11 @@ where
     where
         V: Visitor<'de>,
     {
-        self.record_ignored_path(&self.path);
+        if let Some(fields) = self.context.unknown_fields
+            && !self.path.is_empty()
+        {
+            fields.ignored.borrow_mut().insert(self.path);
+        }
         visitor.visit_unit()
     }
 }

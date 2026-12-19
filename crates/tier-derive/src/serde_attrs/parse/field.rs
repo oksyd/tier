@@ -29,8 +29,12 @@ pub(crate) fn parse_serde_field_attrs(
 
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") {
-                parse_rename_meta(meta, &mut rename_serialize, &mut rename_deserialize)?;
-                return Ok(());
+                return parse_rename_meta(
+                    meta,
+                    &mut rename_serialize,
+                    &mut rename_deserialize,
+                    &mut aliases,
+                );
             }
             if meta.path.is_ident("alias") {
                 aliases.push(parse_string_value(meta)?);

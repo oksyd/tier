@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::ConfigError;
 use crate::path::{
-    path_matches_pattern, path_segments, render_path_with_explicit_array_segments,
+    alias_rank, path_matches_pattern_in, path_segments, render_path_with_explicit_array_segments,
     rewrite_alias_path,
 };
 
@@ -84,66 +84,42 @@ pub(super) fn try_normalize_metadata_path(path: &str) -> Result<String, String> 
 pub(super) fn try_normalize_metadata_path_with_explicit_arrays(
     path: &str,
 ) -> Result<(String, BTreeSet<usize>), String> {
-    let segments = crate::path::parse_external_path(path)?;
-    for segment in &segments {
-        let segment = segment.value();
-        if segment.contains('*') && segment != "*" {
-            return Err("wildcard path segments must be exactly `*`".to_owned());
+    let (path, explicit) = crate::path::normalize_external_path_with_explicit_arrays(path)?;
+    if path
+        .split('.')
+        .any(|segment| segment != "*" && segment.contains('*'))
+    {
+        return Err("wildcard path segments must be exactly `*`".to_owned());
+    }
+    Ok((path, explicit))
+}
+
+pub(crate) fn metadata_match_score(
+    path: &str,
+    candidate: &str,
+    is_array: &dyn Fn(&str) -> bool,
+) -> Option<MetadataMatchScore> {
+    (candidate == path || path_matches_pattern_in(path, candidate, is_array))
+        .then(|| MetadataMatchScore::for_pattern(candidate))
+}
+
+impl MetadataMatchScore {
+    pub(crate) fn for_pattern(pattern: &str) -> Self {
+        let positional_specificity = pattern
+            .split('.')
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| segment != "*")
+            .collect::<Vec<_>>();
+        let specificity = positional_specificity
+            .iter()
+            .filter(|&&specific| specific)
+            .count();
+        Self {
+            segment_count: positional_specificity.len(),
+            specificity,
+            positional_specificity,
         }
     }
-
-    let explicit_array_segments = segments
-        .iter()
-        .enumerate()
-        .filter_map(|(index, segment)| {
-            matches!(segment, crate::path::ExternalPathSegment::Index(_)).then_some(index)
-        })
-        .collect();
-    Ok((
-        crate::path::render_external_path(&segments),
-        explicit_array_segments,
-    ))
-}
-
-pub(super) fn shift_explicit_array_segments(
-    segments: &BTreeSet<usize>,
-    offset: usize,
-) -> BTreeSet<usize> {
-    segments.iter().map(|index| index + offset).collect()
-}
-
-pub(super) fn join_explicit_array_segments(
-    prefix_segments: &BTreeSet<usize>,
-    prefix_len: usize,
-    suffix_segments: &BTreeSet<usize>,
-) -> BTreeSet<usize> {
-    let mut joined = prefix_segments.clone();
-    joined.extend(shift_explicit_array_segments(suffix_segments, prefix_len));
-    joined
-}
-
-pub(super) fn metadata_match_score(path: &str, candidate: &str) -> Option<MetadataMatchScore> {
-    if candidate != path && !path_matches_pattern(path, candidate) {
-        return None;
-    }
-
-    let segments = candidate
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let positional_specificity = segments
-        .iter()
-        .map(|segment| *segment != "*")
-        .collect::<Vec<_>>();
-    let specificity = positional_specificity
-        .iter()
-        .filter(|segment| **segment)
-        .count();
-    Some(MetadataMatchScore {
-        segment_count: segments.len(),
-        specificity,
-        positional_specificity,
-    })
 }
 
 pub(super) fn alias_mapping_is_lossless(alias: &str, canonical: &str) -> bool {
@@ -199,12 +175,6 @@ pub(super) fn alias_patterns_are_ambiguous(
         &path_segments(right_alias),
         right_canonical,
     )
-}
-
-fn alias_rank(alias: &str) -> (usize, usize) {
-    let segments = path_segments(alias);
-    let specificity = segments.iter().filter(|segment| **segment != "*").count();
-    (segments.len(), specificity)
 }
 
 pub(super) fn alias_overlap_sample_path(left: &str, right: &str) -> String {

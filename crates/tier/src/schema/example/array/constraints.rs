@@ -29,6 +29,19 @@ pub(crate) fn legacy_additional_items_for_schema(
     object.get("additionalItems")
 }
 
+pub(in crate::schema::example) fn additional_items_schema(
+    object: &serde_json::Map<String, Value>,
+) -> Option<&Value> {
+    let items = object.get("items")?;
+    if items.is_array() {
+        object
+            .get("additionalItems")
+            .filter(|schema| !schema.is_array())
+    } else {
+        Some(items)
+    }
+}
+
 pub(in crate::schema::example) fn available_additional_array_slots(
     object: &serde_json::Map<String, Value>,
     existing_len: usize,
@@ -53,12 +66,20 @@ pub(in crate::schema::example) fn additional_example_item_count(
     object: &serde_json::Map<String, Value>,
     fixed_item_count: usize,
 ) -> usize {
-    if !allows_additional_array_items_for_schema(object, fixed_item_count) {
-        return 0;
-    }
-
     let required_additional = keyword_u64(object, "minItems").map_or(0, |min_items| {
         remaining_required(min_items, fixed_item_count)
     });
-    required_additional.max(1)
+    required_additional
+        .max(1)
+        .min(available_additional_array_slots(object, fixed_item_count))
+}
+
+pub(in crate::schema::example) fn fixed_item_count(
+    object: &serde_json::Map<String, Value>,
+) -> usize {
+    ["prefixItems", "items"]
+        .into_iter()
+        .filter_map(|key| object.get(key)?.as_array().map(Vec::len))
+        .max()
+        .unwrap_or(0)
 }

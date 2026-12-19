@@ -1,4 +1,5 @@
-use quote::quote;
+use std::cmp::Reverse;
+
 use syn::{Expr, Lit, LitStr, punctuated::Punctuated, spanned::Spanned};
 
 use super::attr::{NumericLiteral, NumericLiteralValue};
@@ -48,11 +49,7 @@ pub(crate) fn parse_literal_expr_list(
     if values.is_empty() {
         return Err(meta.error("expected at least one literal value"));
     }
-    let values = values.into_iter().collect::<Vec<_>>();
-    for value in &values {
-        validate_value_expr(value, value.span())?;
-    }
-    Ok(values)
+    values.into_iter().map(prepare_value_expr).collect()
 }
 
 pub(crate) fn parse_rule_key_string_value(
@@ -118,115 +115,81 @@ pub(crate) fn parse_numeric_literal(
     parse_numeric_expr(expr, meta.path.span())
 }
 
-fn parse_numeric_expr(expr: Expr, span: proc_macro2::Span) -> syn::Result<NumericLiteral> {
-    match expr {
-        Expr::Lit(expr_lit) => match expr_lit.lit {
-            Lit::Int(literal) => Ok(NumericLiteral {
-                tokens: quote! { #literal },
-                value: parse_decimal_numeric_literal(literal.base10_digits(), false, span)?,
-            }),
-            Lit::Float(literal) => Ok(NumericLiteral {
-                tokens: quote! { #literal },
-                value: parse_decimal_numeric_literal(literal.base10_digits(), false, span)?,
-            }),
-            _ => Err(syn::Error::new(
+fn parse_numeric_expr(mut expr: Expr, span: proc_macro2::Span) -> syn::Result<NumericLiteral> {
+    let (text, negative) = match prepare_literal(&mut expr) {
+        Some((Lit::Int(lit), negative)) => (lit.base10_digits(), negative),
+        Some((Lit::Float(lit), negative)) => (lit.base10_digits(), negative),
+        _ => {
+            return Err(syn::Error::new(
                 span,
                 "expected an integer or float literal",
-            )),
-        },
-        Expr::Unary(expr_unary) if matches!(expr_unary.op, syn::UnOp::Neg(_)) => {
-            match *expr_unary.expr {
-                Expr::Lit(expr_lit) => match expr_lit.lit {
-                    Lit::Int(literal) => Ok(NumericLiteral {
-                        tokens: quote! { -#literal },
-                        value: parse_decimal_numeric_literal(literal.base10_digits(), true, span)?,
-                    }),
-                    Lit::Float(literal) => Ok(NumericLiteral {
-                        tokens: quote! { -#literal },
-                        value: parse_decimal_numeric_literal(literal.base10_digits(), true, span)?,
-                    }),
-                    _ => Err(syn::Error::new(
-                        span,
-                        "expected an integer or float literal",
-                    )),
-                },
-                _ => Err(syn::Error::new(
-                    span,
-                    "expected an integer or float literal",
-                )),
-            }
+            ));
         }
-        _ => Err(syn::Error::new(
-            span,
-            "expected an integer or float literal",
-        )),
-    }
-}
-
-fn parse_decimal_numeric_literal(
-    text: &str,
-    negative: bool,
-    span: proc_macro2::Span,
-) -> syn::Result<NumericLiteralValue> {
-    let text = text.replace('_', "");
+    };
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => (
             mantissa,
             exponent
                 .parse::<i32>()
-                .map_err(|_| numeric_literal_error(span))?,
+                .map_err(|_| syn::Error::new(span, "numeric exponent is out of range"))?,
         ),
-        None => (text.as_str(), 0),
+        None => (text, 0),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = format!("{whole}{fraction}");
-    let numerator = digits
-        .parse::<u128>()
-        .map_err(|_| numeric_literal_error(span))?;
-    let fraction_digits = i32::try_from(fraction.len()).map_err(|_| numeric_literal_error(span))?;
-    let scale = fraction_digits
-        .checked_sub(exponent)
-        .ok_or_else(|| numeric_literal_error(span))?;
-
-    let (numerator, denominator) = if scale <= 0 {
-        let multiplier =
-            pow10_u128(scale.unsigned_abs()).ok_or_else(|| numeric_literal_error(span))?;
-        (
-            numerator
-                .checked_mul(multiplier)
-                .ok_or_else(|| numeric_literal_error(span))?,
-            1,
-        )
+    let digits = digits.trim_start_matches('0');
+    let value = if digits.is_empty() {
+        NumericLiteralValue::Zero
     } else {
-        (
-            numerator,
-            pow10_u128(u32::try_from(scale).map_err(|_| numeric_literal_error(span))?)
-                .ok_or_else(|| numeric_literal_error(span))?,
-        )
+        // For example, 0.00120 and 12e-4 both have position -2 and digits "12".
+        let position = i64::from(exponent) + digits.len() as i64 - fraction.len() as i64;
+        let digits = digits.trim_end_matches('0').to_owned();
+        if negative {
+            NumericLiteralValue::Negative(Reverse((position, digits)))
+        } else {
+            NumericLiteralValue::Positive(position, digits)
+        }
     };
-
-    Ok(NumericLiteralValue::new(negative, numerator, denominator))
+    Ok(NumericLiteral { expr, value })
 }
 
-fn pow10_u128(exponent: u32) -> Option<u128> {
-    let mut value = 1u128;
-    for _ in 0..exponent {
-        value = value.checked_mul(10)?;
+// The generated calls accept Into<ValidationNumber> or Into<ValidationValue>.
+// Without a concrete type the compiler would default unsuffixed integers to i32.
+fn prepare_literal(expr: &mut Expr) -> Option<(&Lit, bool)> {
+    let (literal, negative) = match expr {
+        Expr::Lit(literal) => (literal, false),
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            let Expr::Lit(literal) = &mut *unary.expr else {
+                return None;
+            };
+            (literal, true)
+        }
+        _ => return None,
+    };
+    if let Lit::Int(integer) = &mut literal.lit
+        && integer.suffix().is_empty()
+    {
+        let suffix = if negative { "i64" } else { "u64" };
+        *integer = syn::LitInt::new(
+            &format!("{}{suffix}", integer.base10_digits()),
+            integer.span(),
+        );
     }
-    Some(value)
-}
-
-fn numeric_literal_error(span: proc_macro2::Span) -> syn::Error {
-    syn::Error::new(
-        span,
-        "numeric literal is too large for exact tier validation",
-    )
+    Some((&literal.lit, negative))
 }
 
 pub(crate) fn parse_value_expr(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<Expr> {
-    let expr: Expr = meta.value()?.parse()?;
-    validate_value_expr(&expr, meta.path.span())?;
-    Ok(expr)
+    prepare_value_expr(meta.value()?.parse()?)
+}
+
+fn prepare_value_expr(mut expr: Expr) -> syn::Result<Expr> {
+    match prepare_literal(&mut expr) {
+        Some((Lit::Str(_) | Lit::Bool(_), false) | (Lit::Int(_) | Lit::Float(_), _)) => Ok(expr),
+        _ => Err(syn::Error::new_spanned(
+            expr,
+            "expected a string, bool, integer, or float literal",
+        )),
+    }
 }
 
 pub(crate) fn parse_flag(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
@@ -290,31 +253,6 @@ pub(crate) fn reject_duplicate_slice<T>(
     Ok(())
 }
 
-fn validate_value_expr(expr: &Expr, span: proc_macro2::Span) -> syn::Result<()> {
-    match expr {
-        Expr::Lit(expr_lit) => match &expr_lit.lit {
-            Lit::Str(_) | Lit::Bool(_) | Lit::Int(_) | Lit::Float(_) => Ok(()),
-            _ => Err(syn::Error::new(
-                span,
-                "expected a string, bool, integer, or float literal",
-            )),
-        },
-        Expr::Unary(expr_unary) if matches!(expr_unary.op, syn::UnOp::Neg(_)) => match &*expr_unary
-            .expr
-        {
-            Expr::Lit(expr_lit) if matches!(expr_lit.lit, Lit::Int(_) | Lit::Float(_)) => Ok(()),
-            _ => Err(syn::Error::new(
-                span,
-                "expected a string, bool, integer, or float literal",
-            )),
-        },
-        _ => Err(syn::Error::new(
-            span,
-            "expected a string, bool, integer, or float literal",
-        )),
-    }
-}
-
 pub(crate) fn unraw(ident: &syn::Ident) -> String {
     ident.to_string().trim_prefix("r#").to_owned()
 }
@@ -326,10 +264,7 @@ pub(crate) fn consume_unused_meta(meta: syn::meta::ParseNestedMeta<'_>) -> syn::
     }
 
     if meta.input.peek(syn::token::Paren) {
-        meta.parse_nested_meta(|nested| {
-            consume_unused_meta(nested)?;
-            Ok(())
-        })?;
+        meta.parse_nested_meta(consume_unused_meta)?;
     }
 
     Ok(())
@@ -337,13 +272,11 @@ pub(crate) fn consume_unused_meta(meta: syn::meta::ParseNestedMeta<'_>) -> syn::
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
-
     use syn::Expr;
 
-    use super::parse_numeric_expr;
+    use super::{NumericLiteralValue, parse_numeric_expr};
 
-    fn parse(value: &str) -> super::NumericLiteralValue {
+    fn parse(value: &str) -> NumericLiteralValue {
         let expr = syn::parse_str::<Expr>(value).expect("valid numeric expression");
         parse_numeric_expr(expr, proc_macro2::Span::call_site())
             .expect("numeric literal parses")
@@ -352,28 +285,24 @@ mod tests {
 
     #[test]
     fn numeric_literal_comparison_preserves_large_integer_precision() {
-        assert_eq!(
-            parse("9007199254740993").cmp_exact(&parse("9007199254740992")),
-            Some(Ordering::Greater)
-        );
+        assert!(parse("9007199254740993") > parse("9007199254740992"));
+        assert_eq!(parse("0xff"), parse("255"));
     }
 
     #[test]
     fn numeric_literal_comparison_preserves_decimal_precision() {
-        assert_eq!(
-            parse("0.10").cmp_exact(&parse("0.1")),
-            Some(Ordering::Equal)
-        );
-        assert_eq!(
-            parse("-1.5").cmp_exact(&parse("-1.4")),
-            Some(Ordering::Less)
-        );
+        assert_eq!(parse("0.10"), parse("0.1"));
+        assert!(parse("-1.5") < parse("-1.4"));
+        assert_eq!(parse("0.00120"), parse("12e-4"));
+        assert!(parse("1e300") > parse("9.9e299"));
+        assert!(parse("1.00000000000000000001e-120") > parse("1e-120"));
+        assert!(parse("-1.0e-170") > parse("-1e-150"));
     }
 
     #[test]
     fn numeric_literal_positivity_is_exact() {
-        assert!(parse("0.0001").is_positive());
-        assert!(!parse("0").is_positive());
-        assert!(!parse("-0.0001").is_positive());
+        assert!(parse("0.0001") > NumericLiteralValue::Zero);
+        assert_eq!(parse("0"), parse("-0.0e+10"));
+        assert!(parse("-0.0001") < NumericLiteralValue::Zero);
     }
 }

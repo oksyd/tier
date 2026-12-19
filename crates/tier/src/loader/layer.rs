@@ -7,11 +7,10 @@ use serde_json::{Map, Value};
 use crate::TierPatch;
 use crate::error::ConfigError;
 use crate::patch::DeferredPatchLayer;
-use crate::path::{collect_paths, get_value_at_path, join_path, path_is_at_or_below};
+use crate::path::{get_value_at_path, join_path, path_is_at_or_below, path_prefixes, visit_paths};
 
-use super::canonical::runtime_array_segments_for_path;
 use super::merge::ensure_root_object;
-use super::path::{ensure_path_safe_keys, record_direct_array_state, record_indexed_array_state};
+use super::path::ensure_path_safe_keys;
 use super::trace::record_layer_entry_traces;
 use super::{SourceKind, SourceTrace};
 
@@ -25,7 +24,6 @@ pub struct Layer {
     pub(crate) entries: BTreeMap<String, SourceTrace>,
     pub(crate) coercible_string_paths: BTreeSet<String>,
     pub(crate) indexed_array_paths: BTreeSet<String>,
-    pub(crate) indexed_array_base_lengths: BTreeMap<String, usize>,
     pub(crate) direct_array_paths: BTreeSet<String>,
 }
 
@@ -34,7 +32,6 @@ impl Debug for Layer {
         formatter
             .debug_struct("Layer")
             .field("trace", &self.trace)
-            .field("entry_count", &self.entries.len())
             .finish_non_exhaustive()
     }
 }
@@ -47,8 +44,15 @@ impl Layer {
             entries: BTreeMap::new(),
             coercible_string_paths: BTreeSet::new(),
             indexed_array_paths: BTreeSet::new(),
-            indexed_array_base_lengths: BTreeMap::new(),
             direct_array_paths: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn record_array_containers(&mut self, path: &str, arrays: &BTreeSet<usize>) {
+        for (depth, prefix) in path_prefixes(path).enumerate() {
+            if arrays.contains(&(depth + 1)) {
+                self.indexed_array_paths.insert(prefix.to_owned());
+            }
         }
     }
 
@@ -57,36 +61,20 @@ impl Layer {
     where
         T: Serialize,
     {
-        Self::from_serializable(SourceTrace::new(SourceKind::Custom, name), value)
-    }
-
-    pub(super) fn from_serializable<T>(trace: SourceTrace, value: T) -> Result<Self, ConfigError>
-    where
-        T: Serialize,
-    {
-        let value = serde_json::to_value(value)?;
-        Self::from_value(trace, value)
+        Self::from_value(
+            SourceTrace::new(SourceKind::Custom, name),
+            serde_json::to_value(value)?,
+        )
     }
 
     pub(super) fn from_value(trace: SourceTrace, value: Value) -> Result<Self, ConfigError> {
         ensure_root_object(&value)?;
         ensure_path_safe_keys(&value, "")?;
 
-        let mut paths = Vec::new();
-        collect_paths(&value, "", &mut paths);
-        let entries = paths
-            .into_iter()
-            .map(|path| (path, trace.clone()))
-            .collect::<BTreeMap<_, _>>();
-
+        // Uniform layers inherit their source when traces are expanded after alias resolution.
         Ok(Self {
-            trace,
             value,
-            entries,
-            coercible_string_paths: BTreeSet::new(),
-            indexed_array_paths: BTreeSet::new(),
-            indexed_array_base_lengths: BTreeMap::new(),
-            direct_array_paths: BTreeSet::new(),
+            ..Self::empty(trace)
         })
     }
 
@@ -141,15 +129,42 @@ impl Layer {
 
 pub(super) struct OverrideLayer {
     pub(super) layer: Layer,
-    pub(super) current_array_lengths: BTreeMap<String, usize>,
     pub(super) claimed_paths: BTreeMap<String, String>,
+}
+
+// Indexed layers contain placeholders. A missing entry is distinct from a
+// supplied null during alias resolution, merging and source attribution.
+pub(super) fn array_writes<'a>(
+    layer: Option<&'a Layer>,
+    path: &'a str,
+    values: &'a [Value],
+) -> impl Iterator<Item = (usize, String, &'a Value)> {
+    let sparse = layer.filter(|layer| layer.is_indexed_patch(path));
+    values.iter().enumerate().filter_map(move |(index, value)| {
+        let child = join_path(path, &index.to_string());
+        sparse
+            .is_none_or(|layer| layer.entries.contains_key(&child))
+            .then_some((index, child, value))
+    })
+}
+
+// Override paths are nonempty and canonical. Ancestors are exact keys and
+// descendants form a contiguous range starting with the separator.
+pub(super) fn overlapping_claims<'a>(
+    claims: &'a BTreeMap<String, String>,
+    path: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a String)> {
+    let ancestors = path_prefixes(path).filter_map(|prefix| claims.get_key_value(prefix));
+    let descendants = claims
+        .range(format!("{path}.")..)
+        .take_while(move |(key, _)| path_is_at_or_below(key, path));
+    ancestors.chain(descendants)
 }
 
 impl OverrideLayer {
     pub(super) fn new(kind: SourceKind, name: &str) -> Self {
         Self {
             layer: Layer::empty(SourceTrace::new(kind, name)),
-            current_array_lengths: BTreeMap::new(),
             claimed_paths: BTreeMap::new(),
         }
     }
@@ -157,30 +172,25 @@ impl OverrideLayer {
     pub(super) fn record_override(
         &mut self,
         path: &str,
+        arrays: &BTreeSet<usize>,
         source: &str,
-        string_suffixes: BTreeSet<String>,
+        coerce_strings: bool,
     ) {
-        let segments: Vec<_> = path.split('.').collect();
-        let containers = runtime_array_segments_for_path(&self.layer.value, path)
-            .into_iter()
-            .map(|index| segments[..index].join("."))
-            .collect();
-        record_indexed_array_state(
-            &mut self.current_array_lengths,
-            &mut self.layer.indexed_array_base_lengths,
-            path,
-            &containers,
-        );
-        self.layer.indexed_array_paths.extend(containers);
-        if let Some(array) = get_value_at_path(&self.layer.value, path).filter(|v| v.is_array()) {
-            record_direct_array_state(
-                &mut self.current_array_lengths,
-                &mut self.layer.indexed_array_base_lengths,
-                path,
-                array,
-            );
+        self.layer.record_array_containers(path, arrays);
+        let written = get_value_at_path(&self.layer.value, path);
+        if coerce_strings && let Some(value) = written {
+            visit_paths(value, path, &mut |key, child| {
+                if child.is_string() {
+                    self.layer.coercible_string_paths.insert(key.to_owned());
+                }
+            });
+        }
+        if let Some(array) = written.filter(|v| v.is_array()) {
             if self.layer.trace.kind == SourceKind::Arguments {
                 // A whole-array write supersedes earlier indexed writes in the same argv.
+                self.layer
+                    .coercible_string_paths
+                    .retain(|old| !path_is_at_or_below(old, path));
                 self.layer
                     .entries
                     .retain(|old, _| !path_is_at_or_below(old, path));
@@ -192,36 +202,19 @@ impl OverrideLayer {
                     .retain(|old| !path_is_at_or_below(old, path));
                 // Later child overrides can give the parent an aggregate trace.
                 // Keep the source of each element supplied by this assignment.
-                let mut paths = Vec::new();
-                collect_paths(array, path, &mut paths);
                 let trace = SourceTrace::new(SourceKind::Arguments, source);
-                self.layer
-                    .entries
-                    .extend(paths.into_iter().map(|path| (path, trace.clone())));
+                visit_paths(array, path, &mut |path, _| {
+                    self.layer.entries.insert(path.to_owned(), trace.clone());
+                });
             }
             self.layer.direct_array_paths.insert(path.to_owned());
         }
-        if self.layer.trace.kind == SourceKind::Arguments {
-            self.layer
-                .coercible_string_paths
-                .retain(|old| !path_is_at_or_below(old, path));
-        }
-        self.layer
-            .coercible_string_paths
-            .extend(string_suffixes.into_iter().map(|suffix| {
-                if suffix.is_empty() {
-                    path.to_owned()
-                } else {
-                    join_path(path, &suffix)
-                }
-            }));
         record_layer_entry_traces(
             &mut self.layer.entries,
             self.layer.trace.kind,
             &self.layer.trace.name,
             source,
             path,
-            &segments,
         );
     }
 
@@ -233,4 +226,46 @@ impl OverrideLayer {
 pub(super) enum PendingCustomLayer {
     Immediate(Layer),
     DeferredPatch(DeferredPatchLayer),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::overlapping_claims;
+    use crate::path::concrete_paths_overlap;
+
+    #[test]
+    fn ordered_claims_match_only_whole_segments_in_both_directions() {
+        let claims: BTreeMap<_, _> = [
+            "db-a",
+            "db.0",
+            "db.0.host",
+            "db.00",
+            "db.1",
+            "db/replica",
+            "db_host",
+            "database",
+            "服务.端口",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), String::new()))
+        .collect();
+        for path in [
+            "db",
+            "db.0",
+            "db.0.host.key",
+            "db.2",
+            "db.host",
+            "db_",
+            "服务",
+        ] {
+            assert!(
+                overlapping_claims(&claims, path).eq(claims
+                    .iter()
+                    .filter(|(key, _)| { concrete_paths_overlap(key, path) })),
+                "{path}"
+            );
+        }
+    }
 }

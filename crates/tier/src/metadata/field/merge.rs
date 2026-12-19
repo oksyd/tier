@@ -1,6 +1,20 @@
-use super::super::FieldMetadata;
+use std::borrow::Cow;
+
+use super::super::{EnvDecoder, FieldMetadata};
 
 impl FieldMetadata {
+    // A single match, including an ordinary wildcard, needs no allocation.
+    pub(crate) fn with_overrides<'a>(
+        &'a self,
+        fields: impl IntoIterator<Item = &'a Self>,
+    ) -> Cow<'a, Self> {
+        let mut effective = Cow::Borrowed(self);
+        for field in fields {
+            effective.to_mut().merge_from(field.clone());
+        }
+        effective
+    }
+
     pub(in crate::metadata) fn merge_from(&mut self, other: Self) {
         self.aliases.extend(other.aliases);
         self.aliases.sort();
@@ -42,9 +56,9 @@ impl FieldMetadata {
         }
     }
 
-    pub(in crate::metadata) fn is_env_decoder_only(&self) -> bool {
-        self.env_decode.is_some()
-            && self.aliases.is_empty()
+    pub(in crate::metadata) fn standalone_env_decoder(&self) -> Option<EnvDecoder> {
+        let decoder = self.env_decode?;
+        (self.aliases.is_empty()
             && !self.secret
             && self.env.is_none()
             && self.doc.is_none()
@@ -55,6 +69,7 @@ impl FieldMetadata {
             && self.allowed_sources.is_none()
             && self.denied_sources.is_none()
             && self.validations.is_empty()
-            && self.validation_configs.is_empty()
+            && self.validation_configs.is_empty())
+        .then_some(decoder)
     }
 }

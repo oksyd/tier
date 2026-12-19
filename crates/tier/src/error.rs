@@ -56,6 +56,10 @@ pub enum ConfigError {
         source: serde_json::Error,
     },
 
+    /// The loader attempted to reload its own handle from inside a reload.
+    #[error("cannot reload the same configuration recursively")]
+    RecursiveReload,
+
     /// Starting or running a filesystem watcher failed.
     #[error("failed to watch configuration files: {message}")]
     Watch {

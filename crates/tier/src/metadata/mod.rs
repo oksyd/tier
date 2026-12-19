@@ -12,7 +12,8 @@ mod paths;
 mod prefix;
 mod validation;
 
-pub(crate) use config::canonicalize_path_with_alias_specs_and_array_segments;
+pub(crate) use config::{AliasContext, resolve_aliases, resolve_checked_aliases};
+pub(crate) use paths::metadata_match_score;
 
 pub use self::env::EnvDecoder;
 pub use self::merge::MergeStrategy;
@@ -61,7 +62,7 @@ pub struct ConfigMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct MetadataMatchScore {
+pub(crate) struct MetadataMatchScore {
     segment_count: usize,
     specificity: usize,
     positional_specificity: Vec<bool>,
@@ -89,12 +90,6 @@ pub struct FieldMetadata {
     pub(crate) validation_configs: BTreeMap<String, ValidationRuleConfig>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct EffectiveSourcePolicy {
-    pub(crate) allowed_sources: Option<BTreeSet<SourceKind>>,
-    pub(crate) denied_sources: Option<BTreeSet<SourceKind>>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct MetadataPathSpec {
     pub(crate) path: String,
@@ -103,6 +98,8 @@ pub(crate) struct MetadataPathSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AliasOverrideSpec {
+    // Binding wildcards to a layer must preserve the declared precedence.
+    pub(crate) rank: (usize, usize),
     pub(crate) alias: String,
     pub(crate) alias_explicit_array_segments: BTreeSet<usize>,
     pub(crate) canonical: String,

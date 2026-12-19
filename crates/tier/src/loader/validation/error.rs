@@ -2,13 +2,10 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::error::ValidationError;
-use crate::error::{PathProvenance, ValidationErrors};
-use crate::metadata::{ValidationCheck, ValidationRule};
-use crate::path::{join_path, normalize_path, path_overlaps_pattern};
+use crate::error::{PathProvenance, ValidationError, ValidationErrors};
+use crate::metadata::ValidationCheckSpec;
+use crate::path::path_overlaps_pattern;
 use crate::report::ConfigReport;
-
-use super::super::is_secret_path;
 
 const REDACTED: &str = "***redacted***";
 
@@ -17,141 +14,68 @@ pub(in crate::loader) fn enrich_validation_errors(
     report: &ConfigReport,
 ) {
     for error in errors.iter_mut() {
-        enrich_validation_error(error, report);
+        enrich_validation_error(error, report, None);
     }
 }
 
-pub(super) fn enrich_validation_error(error: &mut ValidationError, report: &ConfigReport) {
+pub(super) fn enrich_validation_error(
+    error: &mut ValidationError,
+    report: &ConfigReport,
+    actual: Option<&Value>,
+) {
     let mut paths = std::iter::once(error.path.as_str())
         .chain(error.related_paths.iter().map(String::as_str))
         .filter(|path| !path.is_empty())
-        .collect::<Vec<_>>();
-    if paths.is_empty() {
-        paths.push("");
-    }
+        .peekable();
+    let root = paths.peek().is_none().then_some("");
     let mut seen = BTreeSet::new();
-    let mut provenance = Vec::new();
-    let mut sensitive = paths.iter().any(|path| {
-        report
-            .secret_paths()
-            .iter()
-            .any(|secret| path_overlaps_pattern(path, secret))
-    });
-
-    for path in paths {
-        let Some(explanation) = report.explain(path) else {
-            continue;
-        };
-        sensitive |= explanation.redacted;
-        let Some(source) = explanation.steps.last().map(|step| step.source.clone()) else {
-            continue;
-        };
-        if seen.insert(explanation.path.clone()) {
-            provenance.push(PathProvenance {
-                path: explanation.path,
-                source,
+    let mut sensitive = false;
+    error.provenance.clear();
+    for path in paths.chain(root) {
+        // Missing fields have no recorded step but still follow the same
+        // aliases, array indices and secret declarations as present fields.
+        let resolved = report.resolve_path(path);
+        sensitive |= report.secret_paths().iter().any(|secret| {
+            path_overlaps_pattern(path, secret)
+                || resolved
+                    .as_deref()
+                    .is_some_and(|key| path_overlaps_pattern(key, secret))
+        });
+        if let Some(path) = resolved
+            && let Some(step) = report.traces().get(&path).and_then(|steps| steps.last())
+            && seen.insert(path.clone())
+        {
+            error.provenance.push(PathProvenance {
+                path,
+                source: step.source.clone(),
             });
         }
     }
-    error.provenance = provenance;
 
     if sensitive {
-        if error.actual.is_some() {
+        if actual.is_some() || error.actual.is_some() {
             error.actual = Some(Value::String(REDACTED.to_owned()));
         }
         if error.expected.is_some() {
             error.expected = Some(Value::String(REDACTED.to_owned()));
         }
+    } else if let Some(actual) = actual {
+        error.actual = Some(actual.clone());
     }
 }
 
-pub(super) fn validation_error(
-    path: &str,
-    actual: &Value,
-    rule: &ValidationRule,
-    secret_paths: &BTreeSet<String>,
-    message: &str,
-    expected: Option<Value>,
+pub(super) fn group_validation_error(
+    check: &ValidationCheckSpec,
+    related_paths: impl IntoIterator<Item = String>,
+    message: String,
+    expected: Value,
+    actual: Value,
 ) -> ValidationError {
-    let actual = if is_secret_path(secret_paths, path) {
-        Value::String(REDACTED.to_owned())
-    } else {
-        actual.clone()
-    };
-
-    let mut error = ValidationError::new(path, message).with_rule(rule.code());
-    if let Some(expected) = expected {
-        error = error.with_expected(expected);
-    }
-    error.with_actual(actual)
-}
-
-pub(super) fn group_validation_error<I, S>(
-    check: &ValidationCheck,
-    related_paths: I,
-    secret_paths: &BTreeSet<String>,
-    message: &str,
-    expected: Option<Value>,
-    actual: Option<Value>,
-) -> ValidationError
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let related_paths = related_paths
-        .into_iter()
-        .map(|path| normalize_path(path.as_ref()))
-        .filter(|path| !path.is_empty())
-        .collect::<Vec<_>>();
-
-    let actual = actual.map(|value| redact_group_value(value, &related_paths, secret_paths));
-
-    let mut error = ValidationError::new("", message)
-        .with_rule(check.code())
-        .with_related_paths(related_paths);
-    if let Some(expected) = expected {
-        error = error.with_expected(expected);
-    }
-    if let Some(actual) = actual {
-        error = error.with_actual(actual);
-    }
-    error
-}
-
-fn redact_group_value(
-    value: Value,
-    related_paths: &[String],
-    secret_paths: &BTreeSet<String>,
-) -> Value {
-    let mut value = value;
-    redact_group_value_recursive(&mut value, "", related_paths, secret_paths);
-    value
-}
-
-fn redact_group_value_recursive(
-    value: &mut Value,
-    current: &str,
-    related_paths: &[String],
-    secret_paths: &BTreeSet<String>,
-) {
-    if related_paths.iter().any(|path| path == current) && is_secret_path(secret_paths, current) {
-        *value = Value::String(REDACTED.to_owned());
-        return;
-    }
-
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                let next = join_path(current, key);
-                redact_group_value_recursive(child, &next, related_paths, secret_paths);
-            }
-        }
-        Value::Array(values) => {
-            for (index, child) in values.iter_mut().enumerate() {
-                let next = join_path(current, &index.to_string());
-                redact_group_value_recursive(child, &next, related_paths, secret_paths);
-            }
-        }
-        _ => {}
-    }
+    // The same enrichment step handles redaction of both payloads for
+    // declared checks and custom validators, including absent related paths.
+    ValidationError::new("", message)
+        .with_rule(check.to_public().code())
+        .with_related_paths(related_paths)
+        .with_expected(expected)
+        .with_actual(actual)
 }

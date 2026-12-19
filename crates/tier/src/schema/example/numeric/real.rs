@@ -1,111 +1,83 @@
-use serde_json::{Number, Value};
+use serde_json::{Map, Number, Value};
 
-use super::bounds::{NumericBound, lower_bound, upper_bound};
-use super::number_matches_numeric_schema;
-
-pub(in crate::schema::example) fn fallback_number_example(
-    object: &serde_json::Map<String, Value>,
-    accepts: impl Fn(&Number) -> bool,
-) -> Option<Number> {
-    let mut candidates = Vec::new();
-    extend_multiple_number_candidates(&mut candidates, object);
-    extend_bounded_number_candidates(&mut candidates, object);
-
-    candidates.into_iter().find_map(|candidate| {
-        serde_json::Number::from_f64(candidate)
-            .filter(|number| number_matches_numeric_schema(number, object) && accepts(number))
-    })
-}
-
-fn extend_bounded_number_candidates(
-    candidates: &mut Vec<f64>,
-    object: &serde_json::Map<String, Value>,
-) {
-    let lower = lower_bound(object);
-    let upper = upper_bound(object);
-
-    push_number_candidate(candidates, 0.0);
-    if let Some(lower) = lower {
-        push_number_candidate(candidates, inclusive_candidate_above(lower, upper));
-    }
-    if let Some(upper) = upper {
-        push_number_candidate(candidates, inclusive_candidate_below(upper, lower));
-    }
-    if let (Some(lower), Some(upper)) = (lower, upper)
-        && lower.value < upper.value
-    {
-        push_number_candidate(candidates, lower.value + (upper.value - lower.value) / 2.0);
-    }
-}
-
-fn extend_multiple_number_candidates(
-    candidates: &mut Vec<f64>,
-    object: &serde_json::Map<String, Value>,
-) {
-    let Some(step) = object
+pub(in crate::schema::example) fn number_example(
+    object: &Map<String, Value>,
+    preferred: Option<f64>,
+    accepts: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let bound = |key| object.get(key).and_then(Value::as_f64);
+    let lower = ["minimum", "exclusiveMinimum"]
+        .into_iter()
+        .filter_map(bound)
+        .reduce(f64::max);
+    let upper = ["maximum", "exclusiveMaximum"]
+        .into_iter()
+        .filter_map(bound)
+        .reduce(f64::min);
+    let step = object
         .get("multipleOf")
         .and_then(Value::as_f64)
-        .filter(|step| step.is_normal() && *step > 0.0)
-    else {
-        return;
+        .filter(|step| *step > 0.0);
+    let try_candidate = |candidate: f64| {
+        Number::from_f64(candidate)
+            .map(Value::Number)
+            .filter(&accepts)
     };
 
-    let lower = lower_bound(object);
-    let upper = upper_bound(object);
-
-    if let Some(lower) = lower {
-        let mut candidate = (lower.value / step).ceil() * step;
-        if lower.exclusive && candidate <= lower.value {
-            candidate += step;
+    if let Some(base) = preferred {
+        for attempt in 1..=1024 {
+            let offset = step.unwrap_or(1.0) * f64::from(attempt);
+            let above = base + offset;
+            let below = base - offset;
+            if upper.is_some_and(|bound| above > bound) && lower.is_some_and(|bound| below < bound)
+            {
+                break;
+            }
+            if let Some(value) = try_candidate(above).or_else(|| try_candidate(below)) {
+                return Some(value);
+            }
         }
-        push_number_candidate_window(candidates, candidate, step);
     }
 
-    if let Some(upper) = upper {
-        let mut candidate = (upper.value / step).floor() * step;
-        if upper.exclusive && candidate >= upper.value {
-            candidate -= step;
+    if let Some(step) = step {
+        let starts = [
+            lower.map(|bound| ((bound / step).ceil(), 1.0)),
+            upper.map(|bound| ((bound / step).floor(), -1.0)),
+            Some((0.0, 1.0)),
+        ];
+        for (start, direction) in starts.into_iter().flatten() {
+            for index in 0..=4 {
+                let candidate = (start + direction * f64::from(index)) * step;
+                // Decimal multiplication (e.g. 3 * 0.1) can round one ULP
+                // away from the JSON decimal that satisfies multipleOf.
+                if let Some(value) = [candidate, candidate.next_down(), candidate.next_up()]
+                    .into_iter()
+                    .find_map(try_candidate)
+                {
+                    return Some(value);
+                }
+            }
         }
-        push_number_candidate_window(candidates, candidate, -step);
     }
 
-    push_number_candidate_window(candidates, 0.0, step);
-}
-
-fn push_number_candidate_window(candidates: &mut Vec<f64>, start: f64, step: f64) {
-    for index in 0..=4 {
-        push_number_candidate(candidates, start + step * f64::from(index));
+    if let Some(zero) = try_candidate(0.0) {
+        return Some(zero);
     }
-}
+    for key in ["minimum", "maximum"] {
+        if let Some(bound) = object
+            .get(key)
+            .filter(|value| value.is_number() && accepts(value))
+        {
+            return Some(bound.clone());
+        }
+    }
 
-fn push_number_candidate(candidates: &mut Vec<f64>, candidate: f64) {
-    if candidate.is_finite()
-        && !candidates
-            .iter()
-            .any(|existing| existing.to_bits() == candidate.to_bits())
+    if let (Some(lower), Some(upper)) = (lower, upper)
+        && let Some(value) = try_candidate(lower.midpoint(upper))
     {
-        candidates.push(candidate);
+        return Some(value);
     }
-}
-
-fn inclusive_candidate_above(lower: NumericBound, upper: Option<NumericBound>) -> f64 {
-    if !lower.exclusive {
-        return lower.value;
-    }
-
-    upper.filter(|upper| lower.value < upper.value).map_or_else(
-        || lower.value + lower.value.abs().max(1.0) * f64::EPSILON * 16.0,
-        |upper| lower.value + (upper.value - lower.value) / 2.0,
-    )
-}
-
-fn inclusive_candidate_below(upper: NumericBound, lower: Option<NumericBound>) -> f64 {
-    if !upper.exclusive {
-        return upper.value;
-    }
-
-    lower.filter(|lower| lower.value < upper.value).map_or_else(
-        || upper.value - upper.value.abs().max(1.0) * f64::EPSILON * 16.0,
-        |lower| upper.value - (upper.value - lower.value) / 2.0,
-    )
+    lower
+        .and_then(|bound| try_candidate(bound.next_up()))
+        .or_else(|| upper.and_then(|bound| try_candidate(bound.next_down())))
 }

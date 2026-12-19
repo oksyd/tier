@@ -1,6 +1,7 @@
 use quote::quote;
 use syn::{DataStruct, Fields};
 
+use crate::attr::parse_patch_attrs;
 use crate::field::named_field_ident;
 use crate::serde_attrs::{SerdeContainerAttrs, SerdeFieldContext};
 
@@ -21,7 +22,8 @@ pub(super) fn expand_patch_struct(
                 .into_iter()
                 .map(|field| {
                     let field_ident = named_field_ident(&field)?;
-                    expand_patch_bound_field(field, context, quote! { &self.#field_ident })
+                    let attrs = parse_patch_attrs(&field.attrs)?;
+                    expand_patch_bound_field(field, &attrs, context, quote! { &self.#field_ident })
                 })
                 .collect::<syn::Result<Vec<_>>>()?
         }

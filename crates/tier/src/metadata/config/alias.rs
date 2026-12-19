@@ -7,7 +7,10 @@ use crate::metadata::paths::{
     alias_mapping_is_lossless, alias_overlap_sample_path, alias_patterns_are_ambiguous,
     render_metadata_path, validate_metadata_path,
 };
-use crate::path::{normalize_path, path_segments, rewrite_alias_path};
+use crate::path::{
+    alias_rank, canonicalize_runtime_path, infer_array_indices, normalize_path, padded_index,
+    path_segments, rewrite_alias_path, segment_parent, try_canonicalize_runtime_path,
+};
 
 use super::super::{AliasOverrideSpec, ConfigMetadata, FieldMetadata};
 
@@ -26,43 +29,8 @@ impl ConfigMetadata {
             .collect())
     }
 
-    pub(crate) fn alias_lookup_overrides(&self) -> Result<BTreeMap<String, String>, ConfigError> {
-        Ok(self
-            .alias_override_specs()?
-            .into_iter()
-            .map(|spec| (spec.alias, spec.canonical))
-            .collect())
-    }
-
     pub(crate) fn alias_override_specs(&self) -> Result<Vec<AliasOverrideSpec>, ConfigError> {
         alias_override_specs(self.fields.iter())
-    }
-
-    pub(crate) fn canonicalize_alias_path_with_array_segments(
-        &self,
-        path: &str,
-        explicit_array_segments: &BTreeSet<usize>,
-    ) -> Result<(String, BTreeSet<usize>), ConfigError> {
-        self.canonicalize_alias_path_with_array_segments_for_shape(
-            path,
-            explicit_array_segments,
-            None,
-        )
-    }
-
-    pub(crate) fn canonicalize_alias_path_with_array_segments_for_shape(
-        &self,
-        path: &str,
-        explicit_array_segments: &BTreeSet<usize>,
-        shape: Option<&Value>,
-    ) -> Result<(String, BTreeSet<usize>), ConfigError> {
-        let specs = self.alias_override_specs()?;
-        Ok(canonicalize_path_with_alias_specs_and_array_segments(
-            path,
-            explicit_array_segments,
-            &specs,
-            shape,
-        ))
     }
 }
 
@@ -103,6 +71,7 @@ pub(super) fn alias_override_specs<'a>(
             }
             aliases.insert(alias, &field.path);
             specs.push(AliasOverrideSpec {
+                rank: alias_rank(alias),
                 alias: alias.clone(),
                 alias_explicit_array_segments: field
                     .alias_explicit_array_segments
@@ -117,137 +86,122 @@ pub(super) fn alias_override_specs<'a>(
     Ok(specs)
 }
 
-pub(crate) fn canonicalize_path_with_alias_specs_and_array_segments(
+pub(crate) enum AliasContext<'a> {
+    Metadata,
+    // Keys from a layer or a trace already have their original spelling.
+    Exact(&'a Value),
+    Lookup(&'a Value),
+}
+
+// Check the registration as written, then again if an alias moves an index
+// under a different container.
+pub(crate) fn resolve_checked_aliases(
+    path: &str,
+    explicit: &BTreeSet<usize>,
+    specs: &[AliasOverrideSpec],
+    shape: &Value,
+) -> Result<(String, BTreeSet<usize>), String> {
+    let path = try_canonicalize_runtime_path(shape, path, explicit)?;
+    if specs.is_empty() {
+        return Ok((path, explicit.clone()));
+    }
+    let (mut target, indices) =
+        resolve_aliases(&path, explicit, specs, AliasContext::Lookup(shape));
+    if target != path || &indices != explicit {
+        target = try_canonicalize_runtime_path(shape, &target, &indices)?;
+    }
+    Ok((target, indices))
+}
+
+pub(crate) fn resolve_aliases(
     path: &str,
     explicit_array_segments: &BTreeSet<usize>,
     specs: &[AliasOverrideSpec],
-    shape: Option<&Value>,
+    context: AliasContext<'_>,
 ) -> (String, BTreeSet<usize>) {
-    let normalized = normalize_path(path);
-    if normalized.is_empty() || specs.is_empty() {
-        return (normalized, explicit_array_segments.clone());
-    }
-
-    let concrete_segments = path_segments(&normalized);
-    let mut best = None;
-
-    for spec in specs {
-        let alias_segments = path_segments(&spec.alias);
-        if !alias_spec_matches(
-            &concrete_segments,
-            explicit_array_segments,
-            &alias_segments,
-            spec,
-            shape,
-        ) {
-            continue;
-        }
-
-        let specificity = alias_segments
-            .iter()
-            .filter(|segment| **segment != "*")
-            .count();
-        let rank = (alias_segments.len(), specificity);
-        if best
-            .as_ref()
-            .is_none_or(|(best_rank, _, _)| rank > *best_rank)
-        {
-            best = Some((rank, spec, alias_segments));
-        }
-    }
-
-    let Some((_, spec, alias_segments)) = best else {
-        return (normalized, explicit_array_segments.clone());
+    let (shape, mut path) = match context {
+        AliasContext::Metadata => (None, normalize_path(path)),
+        AliasContext::Exact(shape) => (Some(shape), normalize_path(path)),
+        AliasContext::Lookup(shape) => (Some(shape), canonicalize_runtime_path(shape, path)),
     };
-    (
-        rewrite_alias_path(&concrete_segments, &alias_segments, &spec.canonical),
-        rewrite_alias_spec_array_segments(
-            explicit_array_segments,
-            alias_segments.len(),
-            path_segments(&spec.canonical).len(),
-            &spec.canonical_explicit_array_segments,
-        ),
-    )
+    let mut indices = explicit_array_segments.clone();
+    let mut resolved = 0;
+    // A parent alias can expose child aliases. Each rewrite must consume
+    // another segment of the original suffix, even if the target is deeper.
+    while !specs.is_empty() {
+        let segments = path_segments(&path);
+        let Some(spec) = specs
+            .iter()
+            .filter(|spec| spec.rank.0 > resolved && spec.rank.0 <= segments.len())
+            .filter(|spec| alias_spec_matches(&segments, &indices, spec, &context))
+            .max_by_key(|spec| spec.rank)
+        else {
+            break;
+        };
+        let alias = path_segments(&spec.alias);
+        let has_suffix = segments.len() > alias.len();
+        path = rewrite_alias_path(&segments, &alias, &spec.canonical);
+        resolved = spec.canonical.split('.').count();
+
+        // Wildcards keep their container type. The suffix moves with the prefix.
+        let previous =
+            std::mem::replace(&mut indices, spec.canonical_explicit_array_segments.clone());
+        for index in previous {
+            match alias.get(index) {
+                Some(&"*") => {
+                    indices.insert(index);
+                }
+                None => {
+                    indices.insert(resolved + (index - alias.len()));
+                }
+                _ => {}
+            }
+        }
+        if let Some(shape) = shape {
+            // A parent alias can reveal the array containing the next field.
+            if matches!(context, AliasContext::Lookup(_)) && path.contains(".0") {
+                path = canonicalize_runtime_path(shape, &path);
+            }
+            infer_array_indices(shape, &mut path, &spec.canonical, &mut indices);
+        }
+        if !has_suffix {
+            break;
+        }
+    }
+    (path, indices)
 }
 
 fn alias_spec_matches(
-    path_segments: &[&str],
-    explicit_array_segments: &BTreeSet<usize>,
-    alias_segments: &[&str],
+    path: &[&str],
+    indices: &BTreeSet<usize>,
     spec: &AliasOverrideSpec,
-    shape: Option<&Value>,
+    context: &AliasContext<'_>,
 ) -> bool {
-    if alias_segments.len() > path_segments.len() {
-        return false;
-    }
-
-    alias_segments
-        .iter()
-        .zip(path_segments.iter())
+    spec.alias
+        .split('.')
+        .zip(path)
         .enumerate()
         .all(|(index, (expected, actual))| {
-            if *expected != "*" && expected != actual {
+            if expected == "*" {
+                return true;
+            }
+            let is_index = indices.contains(&index);
+            if expected == *actual {
+                if is_index == spec.alias_explicit_array_segments.contains(&index) {
+                    return true;
+                }
+            } else if padded_index(expected) != Some(*actual) {
                 return false;
+            } else if matches!(context, AliasContext::Exact(_)) {
+                // A layer already distinguishes numeric object keys from array indices.
+                return is_index;
             }
-
-            let actual_explicit = explicit_array_segments.contains(&index);
-            let alias_explicit = spec.alias_explicit_array_segments.contains(&index);
-            actual_explicit == alias_explicit
-                || shape_confirms_canonical_array_segment(shape, &spec.canonical, index)
+            let (AliasContext::Lookup(shape) | AliasContext::Exact(shape)) = context else {
+                return false;
+            };
+            let target = rewrite_alias_path(path, &path_segments(&spec.alias), &spec.canonical);
+            segment_parent(shape, &target, index).map_or(is_index, Value::is_array)
         })
-}
-
-fn shape_confirms_canonical_array_segment(
-    shape: Option<&Value>,
-    canonical: &str,
-    segment_index: usize,
-) -> bool {
-    let Some(mut current) = shape else {
-        return false;
-    };
-    let canonical_segments = path_segments(canonical);
-    if segment_index >= canonical_segments.len() {
-        return false;
-    }
-
-    for segment in &canonical_segments[..segment_index] {
-        match current {
-            Value::Object(map) => {
-                let Some(next) = map.get(*segment) else {
-                    return false;
-                };
-                current = next;
-            }
-            Value::Array(values) => {
-                let Ok(index) = segment.parse::<usize>() else {
-                    return false;
-                };
-                let Some(next) = values.get(index) else {
-                    return false;
-                };
-                current = next;
-            }
-            _ => return false,
-        }
-    }
-
-    current.is_array()
-}
-
-fn rewrite_alias_spec_array_segments(
-    explicit_array_segments: &BTreeSet<usize>,
-    alias_len: usize,
-    canonical_len: usize,
-    canonical_explicit_array_segments: &BTreeSet<usize>,
-) -> BTreeSet<usize> {
-    let mut rewritten = canonical_explicit_array_segments.clone();
-    rewritten.extend(
-        explicit_array_segments
-            .iter()
-            .filter(|index| **index >= alias_len)
-            .map(|index| canonical_len + (*index - alias_len)),
-    );
-    rewritten
 }
 
 fn validate_alias(

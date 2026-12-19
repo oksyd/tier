@@ -1,3 +1,4 @@
+use crate::patch::DeferredPatchLayer;
 use crate::{ConfigError, TierPatch};
 
 use super::super::{ConfigLoader, PendingCustomLayer, SourceKind, SourceTrace};
@@ -39,14 +40,8 @@ impl<T> ConfigLoader<T> {
     where
         P: TierPatch,
     {
-        let mut builder = crate::patch::PatchLayerBuilder::from_trace_deferred(SourceTrace {
-            kind: SourceKind::Custom,
-            name: name.into(),
-            location: None,
-        });
-        patch.write_layer(&mut builder, "")?;
-        let layer = builder.finish_deferred();
-        if !layer.is_empty() {
+        let trace = SourceTrace::new(SourceKind::Custom, name);
+        if let Some(layer) = DeferredPatchLayer::capture(trace, patch)? {
             self.options
                 .custom_layers
                 .push(PendingCustomLayer::DeferredPatch(layer));
@@ -105,14 +100,8 @@ impl<T> ConfigLoader<T> {
     where
         P: TierPatch,
     {
-        let mut builder = crate::patch::PatchLayerBuilder::from_trace_deferred(SourceTrace {
-            kind: SourceKind::Arguments,
-            name: "typed-args".to_owned(),
-            location: None,
-        });
-        patch.write_layer(&mut builder, "")?;
-        let layer = builder.finish_deferred();
-        if !layer.is_empty() {
+        let trace = SourceTrace::new(SourceKind::Arguments, "typed-args");
+        if let Some(layer) = DeferredPatchLayer::capture(trace, patch)? {
             self.options.typed_arg_layers.push(layer);
         }
         Ok(self)

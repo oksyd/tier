@@ -2,50 +2,25 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use super::super::super::matches::example_matches_schema;
-use crate::value::values_contain;
+use super::super::super::fallback::MAX_GENERATED_STRING_LENGTH;
 
 pub(super) fn uniquify_string_example(
-    text: String,
+    text: &str,
     schema: &Value,
-    root: &Value,
-    existing: &[Value],
+    accepts: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        for value in values {
-            let candidate = value.clone();
-            if !values_contain(existing, &candidate)
-                && example_matches_schema(&candidate, schema, root, &mut BTreeSet::new())
-            {
-                return Some(candidate);
-            }
-        }
-    }
-
-    for candidate in constrained_string_unique_candidates(&text, schema) {
-        if !values_contain(existing, &candidate)
-            && example_matches_schema(&candidate, schema, root, &mut BTreeSet::new())
-        {
-            return Some(candidate);
-        }
-    }
-
-    for attempt in 1..=1024 {
-        for candidate in [
+    let suffixed = (1..=1024).flat_map(|attempt| {
+        [
             Value::String(format!("{text}-{attempt}")),
             Value::String(format!("{text}_{attempt}")),
             Value::String(format!("item{attempt}")),
             Value::String(format!("value{attempt}")),
-        ] {
-            if !values_contain(existing, &candidate)
-                && example_matches_schema(&candidate, schema, root, &mut BTreeSet::new())
-            {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
+        ]
+    });
+    constrained_string_unique_candidates(text, schema)
+        .into_iter()
+        .chain(suffixed)
+        .find(accepts)
 }
 
 fn constrained_string_unique_candidates(text: &str, schema: &Value) -> Vec<Value> {
@@ -74,8 +49,11 @@ fn constrained_string_unique_candidates(text: &str, schema: &Value) -> Vec<Value
     }
 
     let mut candidates = Vec::new();
-    for length in lengths.into_iter().take(8) {
-        if max_length.is_some_and(|max_length| length > max_length) || length < min_length {
+    for length in lengths {
+        if length > MAX_GENERATED_STRING_LENGTH
+            || max_length.is_some_and(|max_length| length > max_length)
+            || length < min_length
+        {
             continue;
         }
         for seed in ['a', 'b', 'c', 'x', 'y', 'z', '0', '1', '2', 'A', 'B', 'C'] {

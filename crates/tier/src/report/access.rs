@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::loader::SourceTrace;
+use crate::path::path_prefixes;
 
 use super::{
     AppliedMigration, ConfigReport, ConfigWarning, ReportSummary, ResolutionStep,
@@ -65,14 +66,17 @@ impl ConfigReport {
         &self.traces
     }
 
-    pub(crate) fn redact_diagnostic_message(&self, path: &str, message: String) -> String {
-        let path = normalize_lookup_path(
+    pub(crate) fn resolve_path(&self, path: &str) -> Option<String> {
+        normalize_lookup_path(
             path,
             &self.redacted_final,
             &self.alias_overrides,
             &self.traces,
         )
-        .unwrap_or_else(|| path.to_owned());
+    }
+
+    pub(crate) fn redact_diagnostic_message(&self, path: &str, message: String) -> String {
+        let path = self.resolve_path(path).unwrap_or_else(|| path.to_owned());
         if super::lookup::path_overlaps_secret(&path, &self.secret_paths) {
             "invalid value at a sensitive configuration path (details redacted)".to_owned()
         } else {
@@ -80,16 +84,11 @@ impl ConfigReport {
         }
     }
 
-    pub(crate) fn latest_source_for(&self, path: &str) -> Option<SourceTrace> {
-        let path = normalize_lookup_path(
-            path,
-            &self.redacted_final,
-            &self.alias_overrides,
-            &self.traces,
-        )?;
-        self.traces
-            .get(&path)
-            .and_then(|steps| steps.last())
+    // Paths collected from the merged value have already had aliases resolved.
+    pub(crate) fn nearest_source(&self, path: &str) -> Option<SourceTrace> {
+        path_prefixes(path)
+            .rev()
+            .find_map(|prefix| self.traces.get(prefix)?.last())
             .map(|step| step.source.clone())
     }
 }

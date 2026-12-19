@@ -15,6 +15,7 @@ impl<T> TierMetadata for crate::Secret<T> {
 }
 
 impl TierMetadata for String {}
+impl TierMetadata for serde_json::Value {}
 impl TierMetadata for bool {}
 impl TierMetadata for char {}
 impl TierMetadata for u8 {}
@@ -77,7 +78,7 @@ where
     }
 }
 
-impl<T> TierMetadata for HashSet<T>
+impl<T, S> TierMetadata for HashSet<T, S>
 where
     T: TierMetadata,
 {

@@ -26,6 +26,11 @@ pub struct Explanation {
     /// Dot-delimited configuration path.
     pub path: String,
     /// Final value for the path after all layers and normalization.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::value::deserialize_present_value"
+    )]
     pub final_value: Option<Value>,
     /// Ordered source contributions for the path.
     pub steps: Vec<ResolutionStep>,
@@ -38,7 +43,7 @@ impl Display for Explanation {
         let final_value = self
             .final_value
             .as_ref()
-            .map_or_else(|| "null".to_owned(), render_value);
+            .map_or_else(|| "<absent>".to_owned(), render_value);
         writeln!(f, "{} = {}", self.path, final_value)?;
 
         for step in &self.steps {

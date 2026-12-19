@@ -3,28 +3,42 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::error::ConfigError;
-use crate::path::{collect_paths, get_value_at_path, parse_array_index_segment};
+use crate::metadata::{AliasContext, MetadataPathSpec, resolve_aliases, resolve_checked_aliases};
+use crate::path::{
+    UnknownNumeric, canonicalize_runtime_path, get_value_at_path, get_value_at_path_mut,
+    infer_array_indices, insert_resolved_value, is_array_index_segment, parse_array_index_segment,
+    path_starts_with_pattern, resolve_write_path, visit_paths,
+};
 use crate::report::{AppliedMigration, ConfigReport};
 
-use super::canonical::{
-    canonicalize_runtime_path, try_canonicalize_runtime_path_with_explicit_arrays,
-};
-use super::de::insert_path_with_shape_and_explicit_arrays;
+use super::canonical::{canonicalize_value_paths, resolve_metadata_paths, secret_path_variants};
 use super::migration::{ConfigMigration, ConfigMigrationKind, MigrationConflictPolicy};
-use super::path::try_normalize_external_path_with_explicit_arrays;
+use super::path::parse_registered_path;
 use super::{SourceKind, SourceTrace};
 
-#[derive(Debug, Clone)]
-pub(super) struct MigrationPathSpec {
-    path: String,
-    explicit_array_segments: BTreeSet<usize>,
+fn write_migration_value(
+    root: &mut Value,
+    spec: &MetadataPathSpec,
+    value: Value,
+) -> Result<String, String> {
+    // The merged document is the base shape. A null parent can be filled,
+    // and newly inferred arrays determine the final spelling of the path.
+    let (path, arrays) = resolve_write_path(
+        None,
+        Some(root),
+        &spec.path,
+        &spec.explicit_array_segments,
+        UnknownNumeric::Index,
+    )?;
+    insert_resolved_value(root, &path, &arrays, value)?;
+    Ok(path)
 }
 
 // Keep live path metadata separate from the report's historical contributions.
 // Both renames and array removals change the meaning of those original paths.
 struct MigrationMetadata<'a> {
     string_coercion_paths: &'a mut BTreeSet<String>,
-    sources: BTreeMap<String, (String, SourceTrace)>,
+    sources: BTreeMap<String, (Vec<String>, SourceTrace)>,
 }
 
 impl<'a> MigrationMetadata<'a> {
@@ -33,23 +47,15 @@ impl<'a> MigrationMetadata<'a> {
         string_coercion_paths: &'a mut BTreeSet<String>,
         report: &ConfigReport,
     ) -> Self {
-        let mut paths = Vec::new();
-        collect_paths(value, "", &mut paths);
-        let sources = paths
-            .into_iter()
-            .filter_map(|path| {
-                let mut candidate = path.as_str();
-                loop {
-                    if let Some(source) = report.latest_source_for(candidate) {
-                        return Some((path.clone(), (path, source)));
-                    }
-                    if candidate.is_empty() {
-                        return None;
-                    }
-                    candidate = candidate.rsplit_once('.').map_or("", |(parent, _)| parent);
-                }
-            })
-            .collect();
+        let mut sources = BTreeMap::new();
+        visit_paths(value, "", &mut |path, _| {
+            if let Some(source) = report
+                .nearest_source(path)
+                .or_else(|| report.nearest_source(""))
+            {
+                sources.insert(path.to_owned(), (Vec::new(), source));
+            }
+        });
         Self {
             string_coercion_paths,
             sources,
@@ -65,31 +71,66 @@ impl<'a> MigrationMetadata<'a> {
 
     fn remap(
         &mut self,
-        value: &Value,
+        value: &mut Value,
         report: &mut ConfigReport,
         config_metadata: &crate::ConfigMetadata,
         destination: impl Fn(&str) -> Option<String>,
     ) -> Result<(), ConfigError> {
+        // A migration can introduce an array for the first time. Resolve indices
+        // before checking destination policies and mapping secrets back to history.
+        let aliases = resolve_metadata_paths(config_metadata, value)?;
+        canonicalize_value_paths(value, &aliases)?;
+        let canonical = |path: String| {
+            if aliases.is_empty() {
+                path
+            } else {
+                resolve_aliases(
+                    &path,
+                    &BTreeSet::new(),
+                    &aliases,
+                    AliasContext::Lookup(value),
+                )
+                .0
+            }
+        };
+        let destination = |path: &str| destination(path).map(canonical);
+        let resolved = report
+            .secret_paths()
+            .iter()
+            .flat_map(|path| secret_path_variants(value, canonicalize_runtime_path(value, path)))
+            .map(canonical)
+            .collect::<Vec<_>>();
+        report.extend_secret_paths(resolved);
         let mut secrets = BTreeSet::new();
-        for (path, (origin, trace)) in &self.sources {
-            let Some(target) = destination(path) else {
+        for (path, (mut history, source)) in std::mem::take(&mut self.sources) {
+            let Some(target) = destination(&path) else {
                 continue;
             };
-            if target == *path {
+            let Some(current) = get_value_at_path(value, &target) else {
                 continue;
-            }
-            super::policy::enforce_source_policy(&target, trace, config_metadata)?;
-            for secret in report.secret_paths() {
-                if crate::path::path_starts_with_pattern(path, secret)
-                    || crate::path::path_starts_with_pattern(origin, secret)
-                {
+            };
+            if target != path {
+                super::policy::enforce_source_policy(
+                    &target,
+                    &source,
+                    config_metadata,
+                    &crate::path::array_paths_in(value),
+                )?;
+                report.record_migrated_value(&path, &target, current, &source);
+                history.push(path);
+                // A later rename can be the first to declare the value secret.
+                // Protect every intermediate name, including its recorded steps.
+                if report.secret_paths().iter().any(|secret| {
+                    path_starts_with_pattern(&target, secret)
+                        || history
+                            .iter()
+                            .any(|old| path_starts_with_pattern(old, secret))
+                }) {
                     secrets.insert(target.clone());
-                }
-                if crate::path::path_starts_with_pattern(&target, secret) {
-                    secrets.insert(origin.clone());
-                    secrets.insert(path.clone());
+                    secrets.extend(history.iter().cloned());
                 }
             }
+            self.sources.insert(target, (history, source));
         }
         report.extend_secret_paths(secrets);
         *self.string_coercion_paths = self
@@ -97,17 +138,7 @@ impl<'a> MigrationMetadata<'a> {
             .iter()
             .filter_map(|path| destination(path))
             .collect();
-        self.sources = std::mem::take(&mut self.sources)
-            .into_iter()
-            .filter_map(|(path, (origin, source))| {
-                let target = destination(&path)?;
-                let current = get_value_at_path(value, &target)?;
-                if target != path {
-                    report.record_migrated_value(&origin, &target, current, source.clone());
-                }
-                Some((target, (origin, source)))
-            })
-            .collect();
+        report.replace_alias_overrides(aliases);
         Ok(())
     }
 }
@@ -118,10 +149,9 @@ fn subtree_suffix<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 }
 
 fn removed_array_element(value: &Value, path: &str) -> Option<(String, usize)> {
-    let (parent, index) = path.rsplit_once('.').unwrap_or(("", path));
-    matches!(get_value_at_path(value, parent), Some(Value::Array(_)))
-        .then(|| Some((parent.to_owned(), parse_array_index_segment(index).ok()?)))
-        .flatten()
+    let (parent, index) = path.rsplit_once('.')?;
+    get_value_at_path(value, parent)?.as_array()?;
+    Some((parent.to_owned(), parse_array_index_segment(index).ok()?))
 }
 
 fn path_after_removal(
@@ -148,40 +178,40 @@ fn path_after_removal(
     Some(candidate.to_owned())
 }
 
-pub(super) fn normalize_version_registration_path(
-    path: &str,
-) -> Result<MigrationPathSpec, ConfigError> {
-    let spec = normalize_registration_path(path, "configuration version path")?;
-    if spec.path.is_empty() {
-        return Err(ConfigError::MetadataInvalid {
-            path: path.to_owned(),
-            message: "configuration version path cannot be empty".to_owned(),
-        });
-    }
-    Ok(spec)
-}
-
-pub(super) fn validate_config_migrations(
+pub(super) fn prepare_config_version(
+    version: Option<(String, u32)>,
     migrations: &[ConfigMigration],
-) -> Result<(), ConfigError> {
+) -> Result<Option<(MetadataPathSpec, u32)>, ConfigError> {
+    let version = version
+        .map(|(path, version)| {
+            parse_migration_path(&path, "configuration version path").map(|spec| (spec, version))
+        })
+        .transpose()?;
     for migration in migrations {
         match &migration.kind {
             ConfigMigrationKind::Rename { from, to, .. } => {
-                let _ = normalize_migration_registration_path(from)?;
-                let _ = normalize_migration_registration_path(to)?;
+                parse_migration_path(from, "migration path")?;
+                parse_migration_path(to, "migration path")?;
             }
             ConfigMigrationKind::Remove { path } => {
-                let _ = normalize_migration_registration_path(path)?;
+                parse_migration_path(path, "migration path")?;
             }
         }
     }
 
-    Ok(())
+    if !migrations.is_empty() && version.is_none() {
+        return Err(ConfigError::MetadataInvalid {
+            path: String::new(),
+            message: "configuration migrations require ConfigLoader::config_version(...) to be set"
+                .to_owned(),
+        });
+    }
+    Ok(version)
 }
 
 pub(super) fn apply_config_migrations(
     merged: &mut Value,
-    version_path: &MigrationPathSpec,
+    version_path: &MetadataPathSpec,
     current_version: u32,
     migrations: &[ConfigMigration],
     config_metadata: &crate::ConfigMetadata,
@@ -207,41 +237,34 @@ pub(super) fn apply_config_migrations(
         });
     }
 
-    let mut sorted = migrations.iter().collect::<Vec<_>>();
-    sorted.sort_by_key(|migration| migration.since_version);
-    let mut metadata = MigrationMetadata::new(merged, string_coercion_paths, report);
-
-    for group in sorted.chunk_by(|first, second| first.since_version == second.since_version) {
-        let since_version = group[0].since_version;
-        if since_version <= working_version || since_version > current_version {
-            continue;
+    let mut pending = migrations
+        .iter()
+        .filter(|m| working_version < m.since_version && m.since_version <= current_version)
+        .collect::<Vec<_>>();
+    if !pending.is_empty() {
+        pending.sort_by_key(|migration| migration.since_version);
+        let mut metadata = MigrationMetadata::new(merged, string_coercion_paths, report);
+        for group in pending.chunk_by(|a, b| a.since_version == b.since_version) {
+            for migration in group {
+                apply_config_migration(
+                    merged,
+                    migration,
+                    working_version,
+                    &mut metadata,
+                    config_metadata,
+                    report,
+                )?;
+            }
+            working_version = group[0].since_version;
         }
-
-        let from_version = working_version;
-        for migration in group {
-            apply_config_migration(
-                merged,
-                migration,
-                from_version,
-                &mut metadata,
-                config_metadata,
-                report,
-            )?;
-        }
-
-        working_version = since_version;
     }
 
-    insert_normalized_path(
-        merged,
-        &version_path.path,
-        &version_path.explicit_array_segments,
-        Value::Number(serde_json::Number::from(current_version)),
-    )
-    .map_err(|message| ConfigError::InvalidConfigVersion {
-        path: version_path.path,
-        message,
-    })?;
+    write_migration_value(merged, &version_path, Value::from(current_version)).map_err(
+        |message| ConfigError::InvalidConfigVersion {
+            path: version_path.path,
+            message,
+        },
+    )?;
 
     Ok(())
 }
@@ -260,44 +283,46 @@ fn apply_config_migration(
             to,
             conflict_policy,
         } => {
-            let from = normalize_migration_registration_path(from)?;
-            let to = normalize_migration_registration_path(to)?;
+            let from = parse_migration_path(from, "migration path")?;
+            let to = parse_migration_path(to, "migration path")?;
             let from =
                 canonicalize_migration_path(merged, &from, "migration path", config_metadata)?;
-            let to = canonicalize_migration_path(merged, &to, "migration path", config_metadata)?;
+            let mut to =
+                canonicalize_migration_path(merged, &to, "migration path", config_metadata)?;
             if from.path == to.path || get_value_at_path(merged, &from.path).is_none() {
                 return Ok(());
             }
-            reject_array_element_rename(merged, &from.path)?;
-            reject_array_element_rename(merged, &to.path)?;
+            reject_array_element_rename(merged, &from)?;
+            reject_array_element_rename(merged, &to)?;
 
-            let target_provenance = metadata.explicit_source_for(&to.path);
-            let has_explicit_target = target_provenance.is_some();
-            if has_explicit_target && matches!(conflict_policy, MigrationConflictPolicy::Error) {
-                return Err(ConfigError::MigrationConflict {
-                    from_path: from.path,
-                    to_path: to.path,
-                    provenance: target_provenance,
-                });
-            }
-
-            let keep_target = has_explicit_target
-                && matches!(conflict_policy, MigrationConflictPolicy::KeepTarget);
-            if !keep_target {
+            let keep_target = match (conflict_policy, metadata.explicit_source_for(&to.path)) {
+                (MigrationConflictPolicy::Error, Some(source)) => {
+                    return Err(ConfigError::MigrationConflict {
+                        from_path: from.path,
+                        to_path: to.path,
+                        provenance: Some(source),
+                    });
+                }
+                (MigrationConflictPolicy::KeepTarget, Some(_)) => {
+                    // The new layout is already present. Removing its parent
+                    // would also remove the very field we must retain.
+                    if subtree_suffix(&to.path, &from.path).is_some() {
+                        return Ok(());
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if !keep_target && config_metadata.has_source_policies() {
                 let mut replacement_sources = BTreeMap::new();
                 for (path, (_, trace)) in &metadata.sources {
                     if subtree_suffix(path, &from.path).is_some() {
                         replacement_sources.entry(trace.kind).or_insert(trace);
                     }
                 }
-                for (path, (_, trace)) in &metadata.sources {
-                    if let Some(suffix) = subtree_suffix(path, &from.path) {
-                        super::policy::enforce_source_policy(
-                            &format!("{}{suffix}", to.path),
-                            trace,
-                            config_metadata,
-                        )?;
-                    } else if let Some(suffix) = subtree_suffix(path, &to.path)
+                for path in metadata.sources.keys() {
+                    if let Some(suffix) = subtree_suffix(path, &to.path)
+                        && subtree_suffix(path, &from.path).is_none()
                         && get_value_at_path(merged, &format!("{}{suffix}", from.path)).is_none()
                     {
                         // Prior migrations can create a parent with no direct
@@ -305,18 +330,24 @@ fn apply_config_migration(
                         // Every contributor to that replacement subtree must
                         // be allowed to delete the target's missing descendants.
                         for trace in replacement_sources.values() {
-                            super::policy::enforce_source_policy(path, trace, config_metadata)?;
+                            super::policy::enforce_source_policy(
+                                path,
+                                trace,
+                                config_metadata,
+                                &crate::path::array_paths_in(merged),
+                            )?;
                         }
                     }
                 }
             }
             let value = take_value_at_path(merged, &from.path);
             if !keep_target && let Some(value) = value {
-                insert_normalized_path(merged, &to.path, &to.explicit_array_segments, value)
-                    .map_err(|message| ConfigError::MetadataInvalid {
+                to.path = write_migration_value(merged, &to, value).map_err(|message| {
+                    ConfigError::MetadataInvalid {
                         path: to.path.clone(),
                         message: format!("failed to apply migration: {message}"),
-                    })?;
+                    }
+                })?;
             }
             metadata.remap(merged, report, config_metadata, |path| {
                 if let Some(suffix) = subtree_suffix(path, &from.path) {
@@ -337,7 +368,7 @@ fn apply_config_migration(
             });
         }
         ConfigMigrationKind::Remove { path } => {
-            let path = normalize_migration_registration_path(path)?;
+            let path = parse_migration_path(path, "migration path")?;
             let path =
                 canonicalize_migration_path(merged, &path, "migration path", config_metadata)?;
             let array_element = removed_array_element(merged, &path.path);
@@ -359,21 +390,20 @@ fn apply_config_migration(
     Ok(())
 }
 
-fn reject_array_element_rename(value: &Value, path: &str) -> Result<(), ConfigError> {
-    let mut segments = path
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let Some(last) = segments.pop() else {
+fn reject_array_element_rename(value: &Value, spec: &MetadataPathSpec) -> Result<(), ConfigError> {
+    let Some((parent, last)) = spec.path.rsplit_once('.') else {
         return Ok(());
     };
-    let parent_path = segments.join(".");
-    if matches!(
-        get_value_at_path(value, &parent_path),
-        Some(Value::Array(_))
-    ) {
+    // Missing and null parents have no shape. Objects can have numeric keys.
+    if spec
+        .explicit_array_segments
+        .contains(&parent.split('.').count())
+        || get_value_at_path(value, parent)
+            .filter(|parent| !parent.is_null())
+            .map_or_else(|| is_array_index_segment(last), Value::is_array)
+    {
         return Err(ConfigError::MetadataInvalid {
-            path: path.to_owned(),
+            path: spec.path.clone(),
             message: format!(
                 "rename migrations cannot move entire array element `{last}`; migrate fields within the element or replace the array explicitly"
             ),
@@ -382,65 +412,44 @@ fn reject_array_element_rename(value: &Value, path: &str) -> Result<(), ConfigEr
     Ok(())
 }
 
-fn normalize_migration_registration_path(path: &str) -> Result<MigrationPathSpec, ConfigError> {
-    let spec = normalize_registration_path(path, "migration path")?;
-    if spec.path.is_empty() {
+fn parse_migration_path(path: &str, kind: &str) -> Result<MetadataPathSpec, ConfigError> {
+    let spec = parse_registered_path(path, kind)?;
+    if spec.path.split('.').any(|segment| segment == "*") {
         return Err(ConfigError::MetadataInvalid {
-            path: path.to_owned(),
-            message: "migration paths cannot target the configuration root".to_owned(),
+            path: spec.path,
+            message: format!("invalid {kind}: wildcards are not supported"),
         });
     }
     Ok(spec)
 }
 
-fn normalize_registration_path(path: &str, kind: &str) -> Result<MigrationPathSpec, ConfigError> {
-    let (path, explicit_array_segments) = try_normalize_external_path_with_explicit_arrays(path)
-        .map_err(|message| ConfigError::MetadataInvalid {
-            path: path.to_owned(),
-            message: format!("invalid {kind}: {message}"),
-        })?;
-    Ok(MigrationPathSpec {
-        path,
-        explicit_array_segments,
-    })
-}
-
 fn canonicalize_migration_path(
     value: &Value,
-    spec: &MigrationPathSpec,
+    spec: &MetadataPathSpec,
     kind: &str,
     metadata: &crate::ConfigMetadata,
-) -> Result<MigrationPathSpec, ConfigError> {
-    let path = if spec.explicit_array_segments.is_empty() {
-        canonicalize_runtime_path(value, &spec.path)
-    } else {
-        try_canonicalize_runtime_path_with_explicit_arrays(
+) -> Result<MetadataPathSpec, ConfigError> {
+    let aliases = metadata.alias_override_specs()?;
+    let mut target = spec.clone();
+    if !aliases.is_empty() {
+        infer_array_indices(
             value,
+            &mut target.path,
             &spec.path,
-            &spec.explicit_array_segments,
-        )
-        .map_err(|message| ConfigError::MetadataInvalid {
-            path: spec.path.clone(),
-            message: format!("invalid {kind}: {message}"),
-        })?
-    };
-    let (path, explicit_array_segments) = metadata
-        .canonicalize_alias_path_with_array_segments_for_shape(
-            &path,
-            &spec.explicit_array_segments,
-            Some(value),
-        )?;
-
-    let path =
-        try_canonicalize_runtime_path_with_explicit_arrays(value, &path, &explicit_array_segments)
-            .map_err(|message| ConfigError::MetadataInvalid {
-                path: spec.path.clone(),
-                message: format!("invalid {kind}: {message}"),
-            })?;
-    Ok(MigrationPathSpec {
-        path,
-        explicit_array_segments,
-    })
+            &mut target.explicit_array_segments,
+        );
+    }
+    (target.path, target.explicit_array_segments) = resolve_checked_aliases(
+        &target.path,
+        &target.explicit_array_segments,
+        &aliases,
+        value,
+    )
+    .map_err(|message| ConfigError::MetadataInvalid {
+        path: spec.path.clone(),
+        message: format!("invalid {kind}: {message}"),
+    })?;
+    Ok(target)
 }
 
 fn read_config_version(
@@ -470,52 +479,13 @@ fn read_config_version(
     })
 }
 
-fn insert_normalized_path(
-    root: &mut Value,
-    path: &str,
-    explicit_array_segments: &BTreeSet<usize>,
-    value: Value,
-) -> Result<(), String> {
-    let segments = path.split('.').collect::<Vec<_>>();
-    insert_path_with_shape_and_explicit_arrays(
-        root,
-        None,
-        &segments,
-        explicit_array_segments,
-        value,
-    )
-}
-
 fn take_value_at_path(root: &mut Value, path: &str) -> Option<Value> {
-    let segments = path
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    take_value_at_segments(root, &segments)
-}
-
-fn take_value_at_segments(current: &mut Value, segments: &[&str]) -> Option<Value> {
-    let segment = segments.first()?;
-    if segments.len() == 1 {
-        return match current {
-            Value::Object(map) => map.remove(*segment),
-            Value::Array(values) => {
-                let index = parse_array_index_segment(segment).ok()?;
-                (index < values.len()).then(|| values.remove(index))
-            }
-            _ => None,
-        };
-    }
-
-    match current {
-        Value::Object(map) => {
-            let child = map.get_mut(*segment)?;
-            take_value_at_segments(child, &segments[1..])
-        }
+    let (parent, key) = path.rsplit_once('.').unwrap_or(("", path));
+    match get_value_at_path_mut(root, parent)? {
+        Value::Object(map) => map.remove(key),
         Value::Array(values) => {
-            let index = parse_array_index_segment(segment).ok()?;
-            let child = values.get_mut(index)?;
-            take_value_at_segments(child, &segments[1..])
+            let index = parse_array_index_segment(key).ok()?;
+            (index < values.len()).then(|| values.remove(index))
         }
         _ => None,
     }

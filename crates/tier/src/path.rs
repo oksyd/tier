@@ -1,23 +1,28 @@
 mod external;
+mod insert;
 mod macro_helpers;
 mod pattern;
 mod value;
 
 pub(crate) use self::external::{
-    ArrayIndexSegment, ExternalPathSegment, checked_array_len_for_index,
-    classify_array_index_segment, is_array_index_segment, normalize_external_path,
-    normalize_external_path_with_explicit_arrays, parse_array_index_segment, parse_external_path,
-    render_external_path, render_path_with_explicit_array_segments,
+    ArrayIndexSegment, checked_array_len_for_index, classify_array_index_segment,
+    is_array_index_segment, normalize_external_path, normalize_external_path_with_explicit_arrays,
+    padded_index, parse_array_index_segment, render_path_with_explicit_array_segments,
 };
+pub(crate) use self::insert::{UnknownNumeric, insert_resolved_value, resolve_write_path};
 pub use self::macro_helpers::{PathPatternItem, normalize_macro_path, pattern_item_ref};
+#[cfg(all(feature = "schema", feature = "toml"))]
+pub(crate) use self::pattern::path_child_segments;
 pub(crate) use self::pattern::{
-    canonicalize_path_with_aliases, concrete_paths_overlap, direct_child_array_index, join_path,
-    normalize_path, path_child_segments, path_is_at_or_below, path_matches_pattern,
-    path_overlaps_pattern, path_segments, path_starts_with_pattern, rewrite_alias_path,
+    alias_rank, concrete_paths_overlap, direct_child_array_index, join_path, normalize_path,
+    path_is_at_or_below, path_matches_pattern, path_matches_pattern_in, path_overlaps_pattern,
+    path_overlaps_pattern_in, path_prefixes, path_segments, path_starts_with_pattern,
+    rewrite_alias_path,
 };
 pub(crate) use self::value::{
-    collect_diff_paths, collect_paths, get_value_at_path, redact_value, redact_value_tracking,
-    replace_value_at_path,
+    array_paths_in, canonicalize_runtime_path, collect_matching_values, get_value_at_path,
+    get_value_at_path_mut, infer_array_indices, redact_value, redact_value_tracking,
+    segment_parent, try_canonicalize_runtime_path, value_changes, visit_paths,
 };
 
 /// Builds a compile-time checked dot path from a config type.

@@ -7,6 +7,113 @@ struct Config {
     port: u16,
 }
 
+#[test]
+fn argument_sources_apply_in_order_and_keep_each_sources_history() {
+    let loaded = ConfigLoader::new(serde_json::json!({"items": []}))
+        .args(ArgsSource::from_args([
+            "--set",
+            r#"items=[{"name":"first","id":1}]"#,
+        ]))
+        .args(ArgsSource::from_args(["--set", "items[0].name=second"]))
+        .load()
+        .unwrap();
+    assert_eq!(
+        loaded.config()["items"][0],
+        serde_json::json!({"name":"second","id":1})
+    );
+    let steps = &loaded.report().traces()["items.0.name"];
+    assert_eq!(steps[0].value, "first");
+    assert_eq!(steps[1].value, "second");
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn argument_files_use_the_last_explicit_profile_and_precede_all_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let template = dir.path().join("config-{profile}.toml");
+    std::fs::write(dir.path().join("config-prod.toml"), "port = 4000").unwrap();
+    let loaded = ConfigLoader::new(Config { port: 3000 })
+        .args(ArgsSource::from_args(["--profile=dev", "--set=port=5000"]))
+        .args(ArgsSource::from_os_args([
+            "--config".into(),
+            template.into_os_string(),
+            "--profile=prod".into(),
+        ]))
+        .args(ArgsSource::from_args(["--set", "port=6000"]))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.port, 6000);
+    let steps = &loaded.report().traces()["port"];
+    assert_eq!(steps.len(), 4);
+    assert!(steps[1].source.name.ends_with("config-prod.toml"));
+    assert_eq!(steps[2].value, "5000");
+}
+
+#[test]
+fn missing_argument_values_do_not_consume_the_next_option() {
+    for flag in ["--config", "--profile", "--set"] {
+        for next in ["--set", "--profile=prod", "--config=app.toml"] {
+            let result = ConfigLoader::new(Config { port: 3000 })
+                .args(ArgsSource::from_args([flag, next, "port=8080"]))
+                .load();
+            assert!(
+                matches!(result, Err(tier::ConfigError::MissingArgValue { flag: missing }) if missing == flag)
+            );
+        }
+    }
+}
+
+#[cfg(feature = "derive")]
+#[test]
+#[deny(unused_variables)]
+fn patch_derives_ignore_skipped_inputs_and_do_not_assume_prelude_names() {
+    struct Ok;
+    let _ = Ok;
+    #[derive(tier::TierPatch)]
+    enum Command {
+        Set {
+            #[tier(skip)]
+            verbose: bool,
+            port: Option<u16>,
+        },
+    }
+    let cmd = Command::Set {
+        verbose: true,
+        port: Some(443),
+    };
+    let Command::Set { verbose, .. } = cmd;
+    assert!(verbose);
+    let loaded = ConfigLoader::new(Config { port: 80 })
+        .patch("cli", &cmd)
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(loaded.port, 443);
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn metadata_supports_json_values_and_custom_hash_set_builders() {
+    use std::collections::HashSet;
+    use std::hash::{BuildHasherDefault, DefaultHasher};
+    use tier::TierMetadata;
+
+    #[derive(Deserialize, tier::TierConfig)]
+    struct Settings {
+        extra: serde_json::Value,
+        labels: HashSet<String, BuildHasherDefault<DefaultHasher>>,
+    }
+
+    let loaded = ConfigLoader::<Settings>::from_value(serde_json::json!({
+        "extra": {"name": "test"}, "labels": ["example"]
+    }))
+    .metadata(Settings::metadata())
+    .load()
+    .unwrap();
+    assert_eq!(loaded.extra["name"], "test");
+    assert!(loaded.labels.contains("example"));
+}
+
 #[cfg(feature = "derive")]
 #[test]
 fn metadata_and_checked_paths_support_allocator_backed_collections() {
@@ -46,6 +153,36 @@ fn argument_terminator_keeps_application_arguments_out_of_configuration() {
         .load()
         .unwrap();
     assert_eq!(loaded.port, 4000);
+}
+
+#[cfg(unix)]
+#[test]
+fn environment_value_encoding_is_checked_only_for_selected_overrides() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    use tier::{ConfigError, EnvSource, EnvironmentVariableComponent};
+    let invalid = || OsString::from_vec(vec![0xff]);
+    let source = |name| {
+        EnvSource::from_os_pairs([("APP__PORT", OsString::from("4000")), (name, invalid())])
+            .prefix("APP")
+            .with_fallback("PORT", "port")
+    };
+    for name in ["UNRELATED", "PORT"] {
+        let loaded = ConfigLoader::new(Config { port: 3000 })
+            .env(source(name))
+            .load()
+            .unwrap();
+        assert_eq!(loaded.port, 4000);
+    }
+    let result = ConfigLoader::new(Config { port: 3000 })
+        .env(
+            EnvSource::from_os_pairs([("PORT", invalid())])
+                .prefix("APP")
+                .with_alias("PORT", "port"),
+        )
+        .load();
+    assert!(matches!(result, Err(ConfigError::NonUnicodeEnvironment {
+        name, component: EnvironmentVariableComponent::Value
+    }) if name == "PORT"));
 }
 
 #[cfg(unix)]

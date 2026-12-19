@@ -1,54 +1,68 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::error::ConfigError;
-use crate::path::{get_value_at_path, join_path};
+use crate::path::{direct_child_array_index, get_value_at_path, join_path, path_prefixes};
+use crate::{ConfigError, ConfigMetadata, MergeStrategy};
 
 use super::{Layer, SourceKind, SourceTrace};
-use crate::path::direct_child_array_index;
 
-pub(super) fn validate_indexed_array_paths(base: &Value, layer: &Layer) -> Result<(), ConfigError> {
+pub(super) fn validate_indexed_array_paths(
+    base: &Value,
+    layer: &Layer,
+    metadata: &ConfigMetadata,
+) -> Result<(), ConfigError> {
+    let is_array = crate::path::array_paths_in(&layer.value);
     for path in &layer.indexed_array_paths {
-        let base_len = if let Some(base_len) = layer.indexed_array_base_lengths.get(path) {
-            *base_len
-        } else if layer.direct_array_paths.contains(path) {
-            continue;
+        // A replacement discards the old subtree. Whole-array writes already
+        // recorded every supplied element, including explicit nulls.
+        let replaced = std::iter::once("")
+            .chain(path_prefixes(path))
+            .any(|prefix| {
+                !layer.is_indexed_patch(prefix)
+                    && (is_array(prefix)
+                        || metadata.merge_strategy_at(prefix, &is_array)
+                            == Some(MergeStrategy::Replace))
+            });
+        let base_len = if replaced {
+            0
         } else {
-            match get_value_at_path(base, path) {
-                Some(Value::Array(values)) => values.len(),
-                _ => 0,
-            }
+            get_value_at_path(base, path)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
         };
 
-        let explicit_indices = layer
-            .entries
-            .keys()
-            .filter_map(|entry_path| direct_child_array_index(path, entry_path))
-            .filter(|index| *index >= base_len)
-            .collect::<BTreeSet<_>>();
-
-        for (offset, index) in explicit_indices.into_iter().enumerate() {
-            let expected = base_len + offset;
-            if index != expected {
-                return Err(sparse_indexed_array_error(layer, path, index, expected));
-            }
-        }
+        let explicit_indices = written_indices(&layer.entries, path);
+        validate_array_indices(path, base_len, &explicit_indices, Some(layer))?;
     }
 
     Ok(())
 }
 
-fn sparse_indexed_array_error(
-    layer: &Layer,
+// Descendants of a canonical array path are contiguous in the map.
+pub(super) fn written_indices<T>(entries: &BTreeMap<String, T>, path: &str) -> BTreeSet<usize> {
+    entries
+        .range(format!("{path}.")..)
+        .map_while(|(entry_path, _)| direct_child_array_index(path, entry_path))
+        .collect()
+}
+
+pub(super) fn validate_array_indices(
     container_path: &str,
-    offending_index: usize,
-    expected_index: usize,
-) -> ConfigError {
+    base_len: usize,
+    indices: &BTreeSet<usize>,
+    layer: Option<&Layer>,
+) -> Result<(), ConfigError> {
+    let Some((expected_index, &offending_index)) = (base_len..)
+        .zip(indices.range(base_len..))
+        .find(|(expected, actual)| expected != *actual)
+    else {
+        return Ok(());
+    };
     let offending_path = join_path(container_path, &offending_index.to_string());
     let source = layer
-        .entries
-        .iter()
+        .into_iter()
+        .flat_map(|layer| &layer.entries)
         .filter(|(entry_path, _)| {
             direct_child_array_index(container_path, entry_path) == Some(offending_index)
         })
@@ -58,38 +72,26 @@ fn sparse_indexed_array_error(
                 entry_path.split('.').count(),
                 entry_path.len(),
             )
-        })
-        .or_else(|| {
-            layer
-                .entries
-                .iter()
-                .find(|(entry_path, _)| *entry_path == &offending_path)
         });
     let message = format!(
         "sparse array override at `{container_path}`: index {offending_index} requires index {expected_index} to be set first"
     );
 
-    match source {
-        Some((_, trace)) => match trace.kind {
-            SourceKind::Environment => ConfigError::InvalidEnv {
-                name: trace.name.clone(),
-                path: offending_path,
-                message,
-            },
-            SourceKind::Arguments => ConfigError::InvalidArg {
-                arg: trace.name.clone(),
-                message,
-            },
-            _ => ConfigError::MetadataInvalid {
-                path: offending_path,
-                message,
-            },
-        },
-        None => ConfigError::MetadataInvalid {
+    Err(match source {
+        Some((_, trace)) if trace.kind == SourceKind::Environment => ConfigError::InvalidEnv {
+            name: trace.name.clone(),
             path: offending_path,
             message,
         },
-    }
+        Some((_, trace)) if trace.kind == SourceKind::Arguments => ConfigError::InvalidArg {
+            arg: trace.name.clone(),
+            message,
+        },
+        _ => ConfigError::MetadataInvalid {
+            path: offending_path,
+            message,
+        },
+    })
 }
 
 fn is_generic_layer_trace(trace: &SourceTrace) -> bool {

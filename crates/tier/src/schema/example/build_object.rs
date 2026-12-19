@@ -26,48 +26,38 @@ pub(super) fn merge_additional_property_examples(
     object: &serde_json::Map<String, Value>,
     root: &Value,
     visited_refs: &mut BTreeSet<String>,
-    reserved_keys: &BTreeSet<String>,
+    mut reserved_keys: BTreeSet<String>,
     merged: &mut Option<Value>,
 ) {
-    let existing_object_len = merged
-        .as_ref()
-        .and_then(Value::as_object)
-        .map_or(0, serde_json::Map::len);
-    let required_dynamic = keyword_u64(object, "minProperties").map_or(0, |min_properties| {
-        remaining_required(min_properties, existing_object_len)
-    });
-    let implicit_additional = Value::Bool(true);
-    let additional_properties = object.get("additionalProperties").or({
-        if required_dynamic > 0 {
-            Some(&implicit_additional)
-        } else {
-            None
-        }
-    });
-    if let Some(additional) = additional_properties
-        && let Some(example) = build_example_value(additional, root, visited_refs, None)
-    {
-        let available_slots =
-            count_available_slots(keyword_u64(object, "maxProperties"), existing_object_len);
-        let additional_entries = if object.contains_key("additionalProperties") {
-            required_dynamic.max(1).min(available_slots)
-        } else {
-            required_dynamic.min(available_slots)
-        };
-        if additional_entries > 0 {
-            let placeholders = dynamic_object_placeholders_for_schema(
-                object,
-                root,
-                reserved_keys,
-                additional_entries,
-            );
-            let rendered = placeholders
-                .into_iter()
-                .map(|placeholder| (placeholder, example.clone()))
-                .collect::<serde_json::Map<_, _>>();
-            merge_example_value(merged, Value::Object(rendered));
-        }
+    let existing = merged.as_ref().and_then(Value::as_object);
+    let len = existing.map_or(0, serde_json::Map::len);
+    let required =
+        keyword_u64(object, "minProperties").map_or(0, |min| remaining_required(min, len));
+    let additional = object.get("additionalProperties");
+    let count = required
+        .max(usize::from(additional.is_some()))
+        .min(count_available_slots(
+            keyword_u64(object, "maxProperties"),
+            len,
+        ));
+    if count == 0 {
+        return;
     }
+    let schema = additional.unwrap_or(&Value::Bool(true));
+    let Some(example) = build_example_value(schema, root, visited_refs, None) else {
+        return;
+    };
+
+    // Earlier branches can generate dynamic keys absent from "properties".
+    if let Some(existing) = existing {
+        reserved_keys.extend(existing.keys().cloned());
+    }
+    let placeholders = dynamic_object_placeholders_for_schema(object, root, reserved_keys, count);
+    let rendered = placeholders
+        .into_iter()
+        .map(|placeholder| (placeholder, example.clone()))
+        .collect();
+    merge_example_value(merged, Value::Object(rendered));
 }
 
 fn merge_fixed_property_examples(
@@ -142,5 +132,25 @@ fn merge_pattern_property_examples(
     }
     if !rendered.is_empty() {
         merge_example_value(merged, Value::Object(rendered));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::schema::example::config_example_from_schema;
+    use serde_json::json;
+
+    #[test]
+    fn additional_properties_do_not_overwrite_a_dynamic_key_from_all_of() {
+        let schema = json!({
+            "type": "object",
+            "allOf": [{"additionalProperties": {"type":"integer","example":1}}],
+            "minProperties": 2,
+            "additionalProperties": {"type":"integer", "example":2}
+        });
+        assert_eq!(
+            config_example_from_schema(&schema),
+            json!({"{item}":1, "{key}":2})
+        );
     }
 }

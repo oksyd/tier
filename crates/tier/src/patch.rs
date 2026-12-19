@@ -1,6 +1,5 @@
 mod builder;
 mod model;
-mod path;
 mod write;
 
 pub(crate) use self::builder::DeferredPatchLayer;

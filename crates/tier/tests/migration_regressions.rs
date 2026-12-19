@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tier::{
-    ArgsSource, ConfigError, ConfigLoader, ConfigMigration, EnvSource, Layer,
-    MigrationConflictPolicy, SourceKind,
+    ArgsSource, ConfigError, ConfigLoader, ConfigMetadata, ConfigMigration, EnvSource,
+    FieldMetadata, Layer, MigrationConflictPolicy, SourceKind,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -18,6 +18,161 @@ fn defaults() -> VersionedNumber {
         version: 1,
         value: 0,
     }
+}
+
+#[test]
+fn renamed_overrides_follow_the_array_index_created_by_the_write() {
+    #[derive(Debug, Deserialize)]
+    struct Entry {
+        port: u16,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Config {
+        version: u32,
+        items: Vec<Entry>,
+    }
+
+    for (defaults, target) in [
+        (json!({}), "items.00.port"),
+        (json!({"items": null}), "items.00.port"),
+        (json!({"items": {}}), "items[00].port"),
+    ] {
+        let loaded = ConfigLoader::<Config>::from_value(defaults)
+            .config_version("version", 1)
+            .migration(ConfigMigration::rename("legacy", target, 1))
+            .args(ArgsSource::from_args(["app", "--set", "legacy=9000"]))
+            .load()
+            .unwrap();
+        assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.items[0].port, 9000);
+        assert!(loaded.report().traces().contains_key("items.0.port"));
+        assert_eq!(
+            loaded.report().migrations()[0].to_path.as_deref(),
+            Some("items.0.port")
+        );
+    }
+}
+
+#[test]
+fn migration_writes_preserve_numeric_map_keys_and_create_optional_parents() {
+    let loaded = ConfigLoader::new(json!({"legacy": 9000, "items": {}, "state": null}))
+        .config_version("state.version", 1)
+        .migration(ConfigMigration::rename("legacy", "items.00.port", 1))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["state"]["version"], 1);
+    assert_eq!(loaded.config()["items"]["00"]["port"], 9000);
+    assert!(loaded.report().traces().contains_key("items.00.port"));
+}
+
+#[test]
+fn migrated_subtrees_resolve_aliases_before_recording_source_history() {
+    let loaded = ConfigLoader::new(json!({"old": {"key": "private-token", "name": "public"}}))
+        .config_version("version", 2)
+        .migration(ConfigMigration::rename("old", "auth", 1))
+        .migration(ConfigMigration::rename(
+            "auth.token",
+            "credentials.token",
+            2,
+        ))
+        .metadata(ConfigMetadata::from_fields([FieldMetadata::new(
+            "auth.token",
+        )
+        .alias("auth.key")
+        .secret()]))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["credentials"]["token"], "private-token");
+    assert_eq!(
+        loaded.report().redacted_final_value()["auth"]["name"],
+        "public"
+    );
+    assert!(loaded.report().traces().contains_key("auth.token"));
+    assert!(!format!("{:?}", loaded.report()).contains("private-token"));
+}
+
+#[test]
+fn migrated_array_indices_use_the_destination_secret_path_in_history() {
+    let loaded = ConfigLoader::new(json!({"old": [{"token": "private-token"}]}))
+        .config_version("version", 1)
+        .secret_path("items.00.token")
+        .migration(ConfigMigration::rename("old", "items", 1))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["items"][0]["token"], "private-token");
+    assert_eq!(
+        loaded.report().redacted_final_value()["items"][0]["token"],
+        "***redacted***"
+    );
+    assert!(!format!("{:?}", loaded.report()).contains("private-token"));
+}
+
+#[test]
+fn checks_validate_indices_against_containers_created_by_migrations() {
+    let load = |old| {
+        ConfigLoader::new(json!({"old": old}))
+            .config_version("version", 1)
+            .migration(ConfigMigration::rename("old", "items", 1))
+            .metadata(ConfigMetadata::new().exactly_one_of(["items[0].id", "items.00.id"]))
+            .load()
+    };
+    assert!(matches!(
+        load(json!({"0":{"id": 1}})),
+        Err(ConfigError::MetadataInvalid { .. })
+    ));
+    load(json!([{"id": 1}])).unwrap();
+}
+
+#[test]
+fn migrated_arrays_apply_source_policies_to_normalized_indices() {
+    let result = ConfigLoader::new(json!({}))
+        .env(EnvSource::from_pairs([("APP_OLD", r#"[{"id":1}]"#)]).prefix("APP"))
+        .config_version("version", 1)
+        .migration(ConfigMigration::rename("old", "items", 1))
+        .metadata(ConfigMetadata::from_fields([FieldMetadata::new(
+            "items.00.id",
+        )
+        .deny_sources([SourceKind::Environment])]))
+        .load();
+    assert!(
+        matches!(result, Err(ConfigError::SourcePolicyViolation {path, ..}) if path == "items.0.id")
+    );
+}
+
+#[test]
+fn migration_paths_must_be_concrete_even_when_the_rule_is_inactive() {
+    for migration in [
+        ConfigMigration::remove("users.*.token", 1),
+        ConfigMigration::rename("old", "users.*.token", 1),
+    ] {
+        let result = ConfigLoader::new(json!({"version": 1}))
+            .config_version("version", 1)
+            .migration(migration)
+            .load();
+        assert!(matches!(result, Err(ConfigError::MetadataInvalid { .. })));
+    }
+}
+
+#[test]
+fn rename_rejects_an_entire_array_element_even_if_the_array_is_missing() {
+    for (defaults, target) in [
+        (json!({"old":"legacy"}), "items[0]"),
+        (json!({"old":"legacy"}), "items.0"),
+        (json!({"old":"legacy", "items":null}), "items.0"),
+        (json!({"old":"legacy", "items":{}}), "items[0]"),
+    ] {
+        let result = ConfigLoader::new(defaults)
+            .config_version("version", 1)
+            .migration(ConfigMigration::rename("old", target, 1))
+            .load();
+        assert!(matches!(result, Err(ConfigError::MetadataInvalid { .. })));
+    }
+    let loaded = ConfigLoader::new(json!({"old":"legacy", "items":{}}))
+        .config_version("version", 1)
+        .migration(ConfigMigration::rename("old", "items.0", 1))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["items"], json!({"0":"legacy"}));
 }
 
 #[test]
@@ -178,6 +333,24 @@ fn repeated_rename_targets_reject_explicit_migrated_values() {
         assert_eq!(to_path, "value");
         assert_eq!(provenance.unwrap().name, "first");
     }
+}
+
+#[test]
+fn keep_target_does_not_remove_the_parent_of_an_explicit_target() {
+    let loaded = ConfigLoader::new(json!({}))
+        .config_version("version", 1)
+        .migration(ConfigMigration::rename_with_policy(
+            "server",
+            "server.port",
+            1,
+            MigrationConflictPolicy::KeepTarget,
+        ))
+        .migration(ConfigMigration::rename("server.port", "value", 1))
+        .args(ArgsSource::from_args(["app", "--set", "server.port=9000"]))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["value"], "9000");
+    assert_eq!(loaded.report().migrations().len(), 1);
 }
 
 #[test]

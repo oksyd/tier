@@ -1,9 +1,9 @@
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 
 use quote::quote;
 use syn::Expr;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct TierAttrs {
     pub(crate) secret: bool,
     pub(crate) leaf: bool,
@@ -41,38 +41,7 @@ pub(crate) struct TierAttrs {
 
 impl TierAttrs {
     pub(crate) fn has_any(&self) -> bool {
-        self.secret
-            || self.leaf
-            || !self.sources.is_empty()
-            || !self.deny_sources.is_empty()
-            || self.env.is_some()
-            || self.doc.is_some()
-            || self.example.is_some()
-            || self.deprecated.is_some()
-            || self.merge.is_some()
-            || self.non_empty
-            || self.min.is_some()
-            || self.max.is_some()
-            || self.min_length.is_some()
-            || self.max_length.is_some()
-            || self.min_items.is_some()
-            || self.max_items.is_some()
-            || self.min_properties.is_some()
-            || self.max_properties.is_some()
-            || self.multiple_of.is_some()
-            || self.pattern.is_some()
-            || self.unique_items
-            || !self.one_of.is_empty()
-            || self.hostname
-            || self.url
-            || self.email
-            || self.ip_addr
-            || self.socket_addr
-            || self.absolute_path
-            || self.env_decode.is_some()
-            || !self.validation_messages.is_empty()
-            || !self.validation_levels.is_empty()
-            || !self.validation_tags.is_empty()
+        self != &Self::default()
     }
 }
 
@@ -86,7 +55,7 @@ pub(crate) struct PatchAttrs {
 
 impl PatchAttrs {
     pub(crate) fn has_any(&self) -> bool {
-        self.path.is_some() || self.path_expr.is_some() || self.nested || self.skip
+        self.skip || self.has_non_skip()
     }
 
     pub(crate) fn has_non_skip(&self) -> bool {
@@ -99,63 +68,22 @@ pub(crate) struct TierContainerAttrs {
     pub(crate) checks: Vec<ContainerValidationCheck>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct NumericLiteral {
-    pub(crate) tokens: proc_macro2::TokenStream,
+    pub(crate) expr: Expr,
     pub(crate) value: NumericLiteralValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NumericLiteralValue {
-    negative: bool,
-    numerator: u128,
-    denominator: u128,
+// Magnitudes are ordered first by the decimal point position and then by
+// significant digits. Reversing both keys orders negative values correctly.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NumericLiteralValue {
+    Negative(Reverse<(i64, String)>),
+    Zero,
+    Positive(i64, String),
 }
 
-impl NumericLiteralValue {
-    pub(crate) fn new(negative: bool, numerator: u128, denominator: u128) -> Self {
-        debug_assert!(denominator > 0);
-        let divisor = gcd_u128(numerator, denominator);
-        let numerator = numerator / divisor;
-        Self {
-            negative: negative && numerator != 0,
-            numerator,
-            denominator: denominator / divisor,
-        }
-    }
-
-    pub(crate) fn is_positive(&self) -> bool {
-        !self.negative && self.numerator > 0
-    }
-
-    pub(crate) fn cmp_exact(&self, other: &Self) -> Option<Ordering> {
-        match (self.negative, other.negative) {
-            (true, false) => return Some(Ordering::Less),
-            (false, true) => return Some(Ordering::Greater),
-            _ => {}
-        }
-
-        let left = self.numerator.checked_mul(other.denominator)?;
-        let right = other.numerator.checked_mul(self.denominator)?;
-        let ordering = left.cmp(&right);
-        Some(if self.negative {
-            ordering.reverse()
-        } else {
-            ordering
-        })
-    }
-}
-
-fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
-    while right != 0 {
-        let remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    left.max(1)
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TierSourceKind {
     Default,
     File,

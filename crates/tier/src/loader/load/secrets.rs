@@ -1,62 +1,37 @@
 use std::collections::BTreeSet;
 
-use crate::loader::path::try_normalize_external_path_with_explicit_arrays;
-use crate::loader::secret_path::SecretPathSpec;
+use crate::loader::canonical::canonicalize_secret_paths_against_value;
+use crate::loader::path::parse_registered_path;
+use crate::metadata::MetadataPathSpec;
+use crate::path::{get_value_at_path, path_overlaps_pattern_in};
 use crate::{ConfigError, ConfigMetadata};
 
 pub(super) fn normalize_secret_registration_paths(
-    secret_paths: &BTreeSet<SecretPathSpec>,
+    secret_paths: &BTreeSet<String>,
     metadata: &ConfigMetadata,
-) -> Result<BTreeSet<SecretPathSpec>, ConfigError> {
+) -> Result<BTreeSet<MetadataPathSpec>, ConfigError> {
     let mut normalized = secret_paths
         .iter()
-        .map(normalize_secret_registration_path)
+        .map(|path| parse_registered_path(path, "secret path"))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    normalized.extend(metadata_secret_path_specs(metadata));
+    normalized.extend(
+        metadata
+            .fields()
+            .iter()
+            .filter(|field| field.secret)
+            .map(|field| MetadataPathSpec {
+                path: field.path.clone(),
+                explicit_array_segments: field.path_explicit_array_segments.clone(),
+            }),
+    );
     Ok(normalized)
-}
-
-fn normalize_secret_registration_path(
-    spec: &SecretPathSpec,
-) -> Result<SecretPathSpec, ConfigError> {
-    let (normalized, explicit_array_segments) =
-        try_normalize_external_path_with_explicit_arrays(spec.path()).map_err(|message| {
-            ConfigError::MetadataInvalid {
-                path: spec.path().to_owned(),
-                message: format!("invalid secret path: {message}"),
-            }
-        })?;
-    if normalized.is_empty() {
-        return Err(ConfigError::MetadataInvalid {
-            path: spec.path().to_owned(),
-            message: "invalid secret path: configuration path cannot be empty".to_owned(),
-        });
-    }
-    Ok(SecretPathSpec::from_normalized(
-        normalized,
-        explicit_array_segments,
-    ))
-}
-
-fn metadata_secret_path_specs(
-    metadata: &ConfigMetadata,
-) -> impl Iterator<Item = SecretPathSpec> + '_ {
-    metadata
-        .fields()
-        .iter()
-        .filter(|field| field.secret)
-        .map(|field| {
-            SecretPathSpec::from_normalized(
-                field.path.clone(),
-                field.path_explicit_array_segments.clone(),
-            )
-        })
 }
 
 pub(super) fn redact_source_error(
     mut error: ConfigError,
-    secrets: &BTreeSet<String>,
+    secrets: &BTreeSet<MetadataPathSpec>,
     metadata: &ConfigMetadata,
+    merged: &serde_json::Value,
 ) -> ConfigError {
     if secrets.is_empty() {
         return error;
@@ -68,14 +43,25 @@ pub(super) fn redact_source_error(
             *message = "invalid configuration syntax (source details redacted)".to_owned();
         }
         ConfigError::InvalidEnv { path, message, .. } => {
-            let path = metadata
-                .canonicalize_alias_path_with_array_segments(path, &Default::default())
-                .map(|(path, _)| path)
-                .unwrap_or_else(|_| path.clone());
-            if secrets
-                .iter()
-                .any(|secret| crate::path::path_overlaps_pattern(&path, secret))
-            {
+            // The failing source may address an array introduced by an earlier layer.
+            // Resolve each registration independently so one stale shape cannot
+            // suppress redaction of other fields.
+            let aliases = metadata.alias_override_specs();
+            // Decoding can fail before the first array element is inserted.
+            // Only a populated map rules out an array at this position.
+            let may_be_array = |parent: &str| {
+                get_value_at_path(merged, parent)
+                    .and_then(serde_json::Value::as_object)
+                    .is_none_or(|map| map.is_empty())
+            };
+            let overlaps = |secret: &str| path_overlaps_pattern_in(path, secret, &may_be_array);
+            if aliases.map_or(true, |aliases| {
+                secrets.iter().any(|spec| {
+                    overlaps(&spec.path)
+                        || canonicalize_secret_paths_against_value(spec, merged, &aliases)
+                            .is_ok_and(|paths| paths.iter().any(|secret| overlaps(secret)))
+                })
+            }) {
                 *message =
                     "invalid value at a sensitive configuration path (details redacted)".to_owned();
             }

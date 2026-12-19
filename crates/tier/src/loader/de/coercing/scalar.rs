@@ -1,26 +1,4 @@
-use crate::loader::de::ValueDeError;
-use std::str::FromStr;
-
-use serde::de::Visitor;
 use serde_json::Value;
-
-use super::model::CoercingDeserializer;
-
-pub(super) trait FiniteFloat: FromStr + Copy {
-    fn is_finite(self) -> bool;
-}
-
-impl FiniteFloat for f32 {
-    fn is_finite(self) -> bool {
-        f32::is_finite(self)
-    }
-}
-
-impl FiniteFloat for f64 {
-    fn is_finite(self) -> bool {
-        f64::is_finite(self)
-    }
-}
 
 pub(super) fn parse_bool(raw: &str) -> Option<bool> {
     let raw = raw.trim();
@@ -45,73 +23,21 @@ pub(super) fn parse_bool(raw: &str) -> Option<bool> {
     None
 }
 
-pub(super) fn deserialize_float<'de, 'a, V, T, F>(
-    de: &CoercingDeserializer<'a>,
-    visitor: V,
-    visit: F,
-) -> Result<V::Value, ValueDeError>
-where
-    V: Visitor<'de>,
-    T: FiniteFloat,
-    F: FnOnce(V, T) -> Result<V::Value, ValueDeError>,
-{
-    if let Some(raw) = de.coercible_string() {
-        let value = parse_finite_float(raw.trim().parse::<T>(), || {
-            de.invalid_string_type(raw, &visitor)
-        })?;
-        return visit(visitor, value);
+pub(in crate::loader::de) fn buffered_scalar(raw: &str, expects_bool: bool) -> Option<Value> {
+    if raw == "null" {
+        return Some(Value::Null);
     }
-
-    match de.value {
-        Value::Number(number) => {
-            let value = parse_finite_float(number.to_string().parse::<T>(), || {
-                de.invalid_type(&visitor)
-            })?;
-            visit(visitor, value)
-        }
-        _ => Err(de.invalid_type(&visitor)),
+    if expects_bool {
+        return parse_bool(raw).map(Value::Bool);
     }
-}
-
-fn parse_finite_float<T, E>(
-    parsed: Result<T, E>,
-    error: impl Fn() -> ValueDeError,
-) -> Result<T, ValueDeError>
-where
-    T: FiniteFloat,
-{
-    let value = parsed.map_err(|_| error())?;
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(error())
+    if let Ok(integer) = raw.parse::<i64>() {
+        return Some(integer.into());
     }
-}
-
-pub(super) fn deserialize_integer<'de, 'a, V, T, F>(
-    de: &CoercingDeserializer<'a>,
-    visitor: V,
-    visit: F,
-) -> Result<V::Value, ValueDeError>
-where
-    V: Visitor<'de>,
-    T: FromStr,
-    F: FnOnce(V, T) -> Result<V::Value, ValueDeError>,
-{
-    if let Some(raw) = de.coercible_string() {
-        return raw
-            .trim()
-            .parse::<T>()
-            .map_err(|_| de.invalid_string_type(raw, &visitor))
-            .and_then(|value| visit(visitor, value));
+    if let Ok(integer) = raw.parse::<u64>() {
+        return Some(integer.into());
     }
-
-    match de.value {
-        Value::Number(number) => number
-            .to_string()
-            .parse::<T>()
-            .map_err(|_| de.invalid_type(&visitor))
-            .and_then(|value| visit(visitor, value)),
-        _ => Err(de.invalid_type(&visitor)),
+    if let Some(boolean) = parse_bool(raw) {
+        return Some(Value::Bool(boolean));
     }
+    serde_json::Number::from_f64(raw.parse().ok()?).map(Value::Number)
 }

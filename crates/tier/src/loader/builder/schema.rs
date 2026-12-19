@@ -1,6 +1,4 @@
-use super::super::{
-    ConfigLoader, schema_secrets::schema_secret_paths, secret_path::SecretPathSpec,
-};
+use super::super::{ConfigLoader, schema_secrets::schema_secret_paths};
 
 impl<T> ConfigLoader<T>
 where
@@ -10,9 +8,9 @@ where
     #[must_use]
     pub fn discover_secret_paths_from_schema(mut self) -> Self {
         let schema = crate::schema::json_schema_for::<T>();
-        for path in schema_secret_paths(&schema) {
-            self.options.secret_paths.insert(SecretPathSpec::new(path));
-        }
+        self.options
+            .secret_paths
+            .extend(schema_secret_paths(&schema));
         self.options.secret_schema = Some(schema);
         self
     }

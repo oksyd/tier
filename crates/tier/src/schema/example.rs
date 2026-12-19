@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use super::annotations::{is_secret_schema_node, redact_example_value};
+use super::annotations::redact_value_for_schema;
 use super::core::{inlined_schema_ref, merged_object_level_property_names, schema_preferred_type};
 
 mod array;
@@ -19,19 +19,23 @@ pub(crate) use self::array::{
     allows_additional_array_items_for_schema, legacy_additional_items_for_schema,
     required_contains_additional_items_for_docs,
 };
-use self::array::{uniquify_example_value_in_place, uniquify_merged_array_example};
+use self::array::{array_requires_unique_items, uniquify_array_example_items};
 use self::build_array::{merge_array_examples, merge_contains_array_examples};
 use self::build_combinator::{merge_all_of_examples, merge_first_non_null_branch_example};
 use self::build_object::{merge_additional_property_examples, merge_object_examples};
 use self::fallback::fallback_string_example;
 use self::matches::example_matches_schema;
 use self::merge::merge_example_value;
-use self::numeric::{fallback_integer_example, fallback_number_example};
+use self::numeric::{integer_example, number_example};
 pub(crate) use self::object::dynamic_object_placeholder_for_schema;
 
 pub(crate) fn config_example_from_schema(schema: &Value) -> Value {
-    build_example_value(schema, schema, &mut BTreeSet::new(), None)
-        .unwrap_or(Value::Object(Default::default()))
+    let mut value = build_example_value(schema, schema, &mut BTreeSet::new(), None)
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    // Select valid candidates before redacting the finished tree. A later
+    // enum or uniqueItems choice can replace an entire nested object.
+    redact_value_for_schema(&mut value, schema, schema, &mut BTreeSet::new());
+    value
 }
 
 pub(super) fn build_example_value(
@@ -57,16 +61,14 @@ pub(super) fn build_example_value(
     }
 
     let object = schema.as_object()?;
-    let is_secret = is_secret_schema_node(object);
     let reserved_keys = merged_object_level_property_names(schema, root, scope_reserved_keys);
 
     if let Some(constant) = object.get("const") {
-        return value_satisfies_schema(constant, schema, root)
-            .then(|| redact_if_secret(constant, is_secret));
+        return value_satisfies_schema(constant, schema, root).then(|| constant.clone());
     }
 
     if let Some(example) = valid_schema_annotation("example", schema, object, root) {
-        return Some(redact_if_secret(example, is_secret));
+        return Some(example.clone());
     }
 
     if let Some(example) = object
@@ -78,11 +80,11 @@ pub(super) fn build_example_value(
                 .find(|value| value_satisfies_schema(value, schema, root))
         })
     {
-        return Some(redact_if_secret(example, is_secret));
+        return Some(example.clone());
     }
 
     if let Some(default) = valid_schema_annotation("default", schema, object, root) {
-        return Some(redact_if_secret(default, is_secret));
+        return Some(default.clone());
     }
 
     let mut merged = None;
@@ -99,7 +101,7 @@ pub(super) fn build_example_value(
         return values
             .iter()
             .find(|value| value_satisfies_schema(value, schema, root))
-            .map(|value| redact_if_secret(value, is_secret));
+            .cloned();
     }
 
     merge_first_non_null_branch_example(
@@ -123,39 +125,34 @@ pub(super) fn build_example_value(
     merge_object_examples(object, root, visited_refs, &reserved_keys, &mut merged);
     merge_array_examples(object, root, visited_refs, &mut merged);
 
-    uniquify_merged_array_example(&mut merged, object, root);
     merge_contains_array_examples(object, root, visited_refs, &mut merged);
-    merge_additional_property_examples(object, root, visited_refs, &reserved_keys, &mut merged);
+    merge_additional_property_examples(object, root, visited_refs, reserved_keys, &mut merged);
 
     if let Some(mut merged) = merged {
-        uniquify_example_value_in_place(&mut merged, object, root);
-        return Some(redact_if_secret(&merged, is_secret));
+        if let Value::Array(items) = &mut merged
+            && array_requires_unique_items(object)
+        {
+            uniquify_array_example_items(items, object, root);
+        }
+        return Some(merged);
     }
 
-    let fallback = match schema_preferred_type(object).as_str() {
+    match schema_preferred_type(object).as_str() {
         "string" => fallback_string_example(object, |candidate| {
             value_satisfies_schema(&Value::String(candidate.to_owned()), schema, root)
         })
         .map(Value::String),
-        "integer" => fallback_integer_example(object, |candidate| {
-            value_satisfies_schema(&Value::Number(candidate.clone()), schema, root)
-        })
-        .map(Value::Number),
-        "number" => fallback_number_example(object, |candidate| {
-            value_satisfies_schema(&Value::Number(candidate.clone()), schema, root)
-        })
-        .map(Value::Number),
+        "integer" => integer_example(object, None, |candidate| {
+            value_satisfies_schema(candidate, schema, root)
+        }),
+        "number" => number_example(object, None, |candidate| {
+            value_satisfies_schema(candidate, schema, root)
+        }),
         "boolean" => fallback_boolean_example(schema, root),
         "array" => valid_fallback(Value::Array(Vec::new()), schema, root),
         "object" => valid_fallback(Value::Object(Default::default()), schema, root),
         _ => Some(Value::Null),
-    }?;
-
-    Some(if is_secret {
-        redact_example_value(&fallback)
-    } else {
-        fallback
-    })
+    }
 }
 
 fn fallback_boolean_example(schema: &Value, root: &Value) -> Option<Value> {
@@ -184,10 +181,24 @@ fn value_satisfies_schema(value: &Value, schema: &Value, root: &Value) -> bool {
     example_matches_schema(value, schema, root, &mut visited_refs)
 }
 
-fn redact_if_secret(value: &Value, is_secret: bool) -> Value {
-    if is_secret {
-        redact_example_value(value)
-    } else {
-        value.clone()
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::config_example_from_schema;
+
+    #[test]
+    fn unrepresentable_collection_sizes_preserve_the_fixed_examples() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "ports": {
+                    "type": "array", "minItems": u64::MAX,
+                    "prefixItems": [{"const": 80}], "items": {"type": "integer"}
+                }
+            },
+            "minProperties": u64::MAX
+        });
+        assert_eq!(config_example_from_schema(&schema), json!({"ports":[80]}));
     }
 }

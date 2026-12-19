@@ -55,7 +55,14 @@ pub struct ReloadHandle<T> {
 struct ReloadState<T> {
     snapshot: RwLock<Arc<LoadedConfig<T>>>,
     loader: Box<LoaderFn<T>>,
-    reload_gate: Mutex<()>,
-    last_error: Mutex<Option<String>>,
-    subscribers: Mutex<Vec<Sender<ReloadEvent>>>,
+    reload_gate: Arc<sync::ReloadGate>,
+    notifications: Mutex<Notifications>,
+}
+
+// Publish an event and its error state together, including native watch errors
+// that can arrive independently of a manual reload.
+#[derive(Default)]
+struct Notifications {
+    last_error: Option<String>,
+    subscribers: Vec<Sender<ReloadEvent>>,
 }

@@ -1,6 +1,6 @@
 use crate::{ConfigMetadata, TierMetadata};
 
-use super::super::{ConfigLoader, UnknownFieldPolicy, secret_path::SecretPathSpec};
+use super::super::{ConfigLoader, UnknownFieldPolicy};
 
 impl<T> ConfigLoader<T> {
     /// Marks a dot-delimited path as sensitive for report redaction.
@@ -8,7 +8,7 @@ impl<T> ConfigLoader<T> {
     pub fn secret_path(mut self, path: impl Into<String>) -> Self {
         let path = path.into();
         if !path.is_empty() && path != "." {
-            self.options.secret_paths.insert(SecretPathSpec::new(path));
+            self.options.secret_paths.insert(path);
         }
         self
     }
@@ -57,6 +57,7 @@ impl<T> ConfigLoader<T> {
     }
 
     /// Allows unknown fields and records warnings.
+    /// If deserialization fails, the error takes precedence over warnings.
     #[must_use]
     pub fn warn_unknown_fields(self) -> Self {
         self.unknown_field_policy(UnknownFieldPolicy::Warn)

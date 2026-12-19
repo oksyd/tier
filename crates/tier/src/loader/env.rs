@@ -21,10 +21,22 @@ struct EnvBindingConflict {
     second: EnvBinding,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) enum EnvInput {
     Process,
     Pairs(Vec<(OsString, OsString)>),
+}
+
+impl std::fmt::Debug for EnvInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Process => f.write_str("Process"),
+            Self::Pairs(pairs) => f
+                .debug_struct("Pairs")
+                .field("count", &pairs.len())
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -100,11 +112,10 @@ impl EnvSource {
         K: Into<String>,
         V: Into<String>,
     {
-        Self::from_input(EnvInput::Pairs(
+        Self::from_os_pairs(
             iter.into_iter()
-                .map(|(key, value)| (OsString::from(key.into()), OsString::from(value.into())))
-                .collect(),
-        ))
+                .map(|(key, value)| (key.into(), value.into())),
+        )
     }
 
     /// Creates an environment source from potentially non-Unicode pairs.

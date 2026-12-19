@@ -1,5 +1,3 @@
-use crate::export::json_pretty;
-
 use super::{
     AuditReport, ConfigReport, DoctorReport, REPORT_FORMAT_VERSION, render::render_doctor,
 };
@@ -8,10 +6,7 @@ impl ConfigReport {
     /// Returns the final redacted configuration rendered as pretty JSON.
     #[must_use]
     pub fn redacted_pretty_json(&self) -> String {
-        json_pretty(
-            self.redacted_final_value(),
-            "{\"error\":\"failed to render report\"}",
-        )
+        format!("{:#}", self.redacted_final_value())
     }
 
     /// Builds a machine-readable operational summary of the loaded configuration.
@@ -33,13 +28,8 @@ impl ConfigReport {
     pub fn audit_report(&self) -> AuditReport {
         let traces = self
             .traces
-            .keys()
-            .filter_map(|path| {
-                // Trace keys are already canonical historical paths. Re-resolving
-                // them against the final shape can drop or redirect old entries.
-                self.explain_recorded_path(path)
-                    .map(|explanation| (path.clone(), explanation))
-            })
+            .iter()
+            .map(|(path, steps)| (path.clone(), self.explain_recorded_path(path, steps)))
             .collect();
 
         AuditReport {

@@ -95,11 +95,13 @@ pub(crate) fn dynamic_object_placeholder_for_schema(
 pub(super) fn dynamic_object_placeholders_for_schema(
     object: &serde_json::Map<String, Value>,
     root: &Value,
-    reserved: &BTreeSet<String>,
+    mut taken: BTreeSet<String>,
     count: usize,
 ) -> Vec<String> {
-    let mut taken = reserved.clone();
-    let mut placeholders = Vec::with_capacity(count);
+    let mut placeholders = Vec::new();
+    if placeholders.try_reserve(count).is_err() {
+        return placeholders;
+    }
     let constrained_by_property_names = object.contains_key("propertyNames");
     for _ in 0..count {
         let placeholder = if constrained_by_property_names {

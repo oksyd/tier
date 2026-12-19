@@ -7,6 +7,7 @@ use crate::ConfigError;
 use crate::error::LineColumn;
 
 use super::FileFormat;
+use crate::loader::input::InputValue;
 
 pub(super) fn infer_format(path: &Path) -> Result<FileFormat, ConfigError> {
     let extension = path
@@ -39,28 +40,43 @@ pub(super) fn parse_file_value(
 
     match format {
         #[cfg(feature = "json")]
-        FileFormat::Json => serde_json::from_str(content).map_err(|error| ConfigError::ParseFile {
-            path: path.to_path_buf(),
-            format,
-            location: Some(LineColumn {
-                line: error.line(),
-                column: error.column(),
-            }),
-            message: error.to_string(),
+        FileFormat::Json => serde_json::from_str(content).map_err(|error| {
+            // serde_json reports a byte column, including zero just after a newline.
+            let location = error
+                .line()
+                .checked_sub(1)
+                .and_then(|index| content.split('\n').nth(index))
+                .map(|line| {
+                    let offset = if error.is_eof() {
+                        line.len()
+                    } else {
+                        error.column().saturating_sub(1)
+                    };
+                    LineColumn {
+                        line: error.line(),
+                        column: line[..line.floor_char_boundary(offset)].chars().count() + 1,
+                    }
+                });
+            let mut message = error.to_string();
+            if let Some(start) = message.rfind(" at line ") {
+                message.truncate(start);
+            }
+            ConfigError::ParseFile {
+                path: path.to_path_buf(),
+                format,
+                location,
+                message,
+            }
         }),
         #[cfg(feature = "toml")]
-        FileFormat::Toml => {
-            let value =
-                toml::from_str::<toml::Value>(content).map_err(|error| ConfigError::ParseFile {
-                    path: path.to_path_buf(),
-                    format,
-                    location: error
-                        .span()
-                        .map(|span| offset_to_line_column(content, span.start)),
-                    message: error.to_string(),
-                })?;
-            serde_json::to_value(value).map_err(ConfigError::from)
-        }
+        FileFormat::Toml => toml::from_str(content).map_err(|error| ConfigError::ParseFile {
+            path: path.to_path_buf(),
+            format,
+            location: error
+                .span()
+                .map(|span| offset_to_line_column(content, span.start)),
+            message: error.to_string(),
+        }),
         #[cfg(feature = "yaml")]
         FileFormat::Yaml => serde_yaml::from_str(content).map_err(|error| ConfigError::ParseFile {
             path: path.to_path_buf(),
@@ -77,22 +93,15 @@ pub(super) fn parse_file_value(
             message: format!("{disabled} support is disabled for this build"),
         }),
     }
+    .map(|InputValue(value)| value)
 }
 
 #[cfg(feature = "toml")]
 fn offset_to_line_column(input: &str, offset: usize) -> LineColumn {
-    let mut line = 1;
-    let mut column = 1;
-    for (index, byte) in input.bytes().enumerate() {
-        if index == offset {
-            break;
-        }
-        if byte == b'\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
+    let prefix = &input[..input.floor_char_boundary(offset)];
+    let last_line = prefix.rsplit_once('\n').map_or(prefix, |(_, line)| line);
+    LineColumn {
+        line: prefix.bytes().filter(|&byte| byte == b'\n').count() + 1,
+        column: last_line.chars().count() + 1,
     }
-    LineColumn { line, column }
 }

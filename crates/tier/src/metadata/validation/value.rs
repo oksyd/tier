@@ -1,7 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
-use super::super::ValidationValue;
-use crate::number::{json_number_from_i128, json_number_from_u128};
+use super::super::{ValidationNumber, ValidationValue};
 
 impl Display for ValidationValue {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -30,96 +29,21 @@ impl From<&str> for ValidationValue {
     }
 }
 
-impl From<f32> for ValidationValue {
-    fn from(value: f32) -> Self {
-        match serde_json::Number::from_f64(f64::from(value)) {
-            Some(number) => Self(serde_json::Value::Number(number)),
-            None => Self(serde_json::Value::String(value.to_string())),
-        }
-    }
-}
-
-impl From<f64> for ValidationValue {
-    fn from(value: f64) -> Self {
-        match serde_json::Number::from_f64(value) {
-            Some(number) => Self(serde_json::Value::Number(number)),
-            None => Self(serde_json::Value::String(value.to_string())),
-        }
-    }
-}
-
-fn from_json_number_or_string(
-    number: Option<serde_json::Number>,
-    fallback: String,
-) -> ValidationValue {
-    number.map_or_else(
-        || ValidationValue(serde_json::Value::String(fallback)),
-        |number| ValidationValue(serde_json::Value::Number(number)),
-    )
-}
-
-macro_rules! impl_validation_value_from_signed_number {
+macro_rules! impl_from_number {
     ($($ty:ty),* $(,)?) => {
         $(
             impl From<$ty> for ValidationValue {
                 fn from(value: $ty) -> Self {
-                    from_json_number_or_string(
-                        json_number_from_i128(i128::from(value)),
-                        value.to_string(),
-                    )
+                    Self(ValidationNumber::from(value).as_json_value())
                 }
             }
         )*
     };
 }
 
-macro_rules! impl_validation_value_from_unsigned_number {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl From<$ty> for ValidationValue {
-                fn from(value: $ty) -> Self {
-                    from_json_number_or_string(
-                        json_number_from_u128(u128::from(value)),
-                        value.to_string(),
-                    )
-                }
-            }
-        )*
-    };
-}
-
-impl_validation_value_from_signed_number!(i8, i16, i32, i64);
-impl_validation_value_from_unsigned_number!(u8, u16, u32, u64);
-
-impl From<i128> for ValidationValue {
-    fn from(value: i128) -> Self {
-        from_json_number_or_string(json_number_from_i128(value), value.to_string())
-    }
-}
-
-impl From<isize> for ValidationValue {
-    fn from(value: isize) -> Self {
-        from_json_number_or_string(
-            i128::try_from(value).ok().and_then(json_number_from_i128),
-            value.to_string(),
-        )
-    }
-}
-
-impl From<u128> for ValidationValue {
-    fn from(value: u128) -> Self {
-        from_json_number_or_string(json_number_from_u128(value), value.to_string())
-    }
-}
-
-impl From<usize> for ValidationValue {
-    fn from(value: usize) -> Self {
-        from_json_number_or_string(
-            u128::try_from(value).ok().and_then(json_number_from_u128),
-            value.to_string(),
-        )
-    }
-}
+impl_from_number!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
+);
 
 #[cfg(test)]
 mod tests {

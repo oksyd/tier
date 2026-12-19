@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::matches::string::string_matches_schema;
 
-const MAX_GENERATED_STRING_LENGTH: u64 = 1024;
+pub(super) const MAX_GENERATED_STRING_LENGTH: usize = 1024;
 
 pub(super) fn fallback_string_example(
     object: &serde_json::Map<String, Value>,
@@ -12,7 +12,7 @@ pub(super) fn fallback_string_example(
     let min_length = object.get("minLength").and_then(Value::as_u64).unwrap_or(0);
     let max_length = object.get("maxLength").and_then(Value::as_u64);
     if max_length.is_some_and(|max_length| min_length > max_length)
-        || min_length > MAX_GENERATED_STRING_LENGTH
+        || min_length > MAX_GENERATED_STRING_LENGTH as u64
     {
         return None;
     }

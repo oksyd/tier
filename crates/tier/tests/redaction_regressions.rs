@@ -4,6 +4,47 @@ use serde_json::json;
 use tier::{ConfigError, ConfigLoader, ConfigMetadata};
 
 #[test]
+fn field_errors_and_warnings_apply_the_same_redaction_to_rule_details() {
+    use tier::{ConfigWarning, FieldMetadata, ValidationLevel};
+
+    let load = |level| {
+        ConfigLoader::new(json!({"items": [{"code": "actual-code"}]}))
+            .secret_path("items[0].code")
+            .metadata(ConfigMetadata::from_fields([FieldMetadata::new(
+                "items.*.code",
+            )
+            .pattern("^expected-code$")
+            .validation_level("pattern", level)]))
+            .load()
+    };
+    let check = |issue: &tier::ValidationError| {
+        assert_eq!(issue.path, "items.0.code");
+        assert_eq!(issue.provenance.len(), 1);
+        assert_eq!(issue.expected, Some(json!("***redacted***")));
+        assert_eq!(issue.actual, Some(json!("***redacted***")));
+        assert!(!issue.message.contains("expected-code"));
+    };
+    let ConfigError::Validation { failures } = load(ValidationLevel::Error).unwrap_err() else {
+        panic!("expected a validation failure");
+    };
+    check(
+        failures
+            .iter()
+            .next()
+            .unwrap()
+            .errors
+            .iter()
+            .next()
+            .unwrap(),
+    );
+    let loaded = load(ValidationLevel::Warning).unwrap();
+    let [ConfigWarning::Validation(issue)] = loaded.report().warnings() else {
+        panic!("expected a validation warning");
+    };
+    check(issue);
+}
+
+#[test]
 fn required_if_redacts_secret_trigger_messages_and_payloads() {
     for secret in ["users", "users.*.token", "users[0].token"] {
         let error = ConfigLoader::new(json!({"users": [{"token": "private-credential"}]}))

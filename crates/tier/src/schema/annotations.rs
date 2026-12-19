@@ -9,9 +9,27 @@ use crate::ConfigMetadata;
 
 use self::traversal::annotate_schema_path;
 
-pub(super) use self::redaction::{
-    is_secret_schema_node, redact_example_value, redact_secret_schema_examples,
-};
+pub(crate) use self::redaction::is_secret_schema_node;
+pub(super) use self::redaction::{redact_secret_schema_examples, redact_value_for_schema};
+
+/// A diagnostic may outlive the condition that selected a branch. Protect
+/// fields marked sensitive in any schema applying to the same instance.
+pub(crate) fn schema_branches(
+    object: &serde_json::Map<String, Value>,
+) -> impl Iterator<Item = &Value> {
+    let alternatives = ["allOf", "anyOf", "oneOf"]
+        .into_iter()
+        .filter_map(|key| object.get(key)?.as_array())
+        .flatten();
+    let conditions = ["if", "then", "else"]
+        .into_iter()
+        .filter_map(|key| object.get(key));
+    let dependencies = ["dependentSchemas", "dependencies"]
+        .into_iter()
+        .filter_map(|key| object.get(key)?.as_object())
+        .flat_map(|schemas| schemas.values().filter(|schema| schema.is_object()));
+    alternatives.chain(conditions).chain(dependencies)
+}
 
 pub(crate) fn annotate_json_schema(schema: &Value, metadata: &ConfigMetadata) -> Value {
     let mut annotated = schema.clone();
@@ -45,7 +63,6 @@ fn apply_root_checks(schema: &mut Value, metadata: &ConfigMetadata) {
 
     object.insert(
         "x-tier-checks".to_owned(),
-        serde_json::to_value(metadata.checks().collect::<Vec<_>>())
-            .unwrap_or_else(|_| Value::Array(Vec::new())),
+        serde_json::json!(metadata.checks().collect::<Vec<_>>()),
     );
 }

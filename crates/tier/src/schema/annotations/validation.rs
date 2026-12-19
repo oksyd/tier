@@ -5,9 +5,7 @@ use serde_json::{Map, Number, Value};
 use crate::metadata::{
     FieldMetadata, ValidationLevel, ValidationNumber, ValidationRule, ValidationValue,
 };
-use crate::number::{
-    compare_json_numbers, json_number_as_i128, json_number_from_i128, json_number_from_u128,
-};
+use crate::number::compare_json_numbers;
 
 pub(super) fn apply_validation_schema_keywords(
     object: &mut Map<String, Value>,
@@ -300,9 +298,7 @@ fn insert_number_bound(
 }
 
 fn insert_usize_bound(object: &mut Map<String, Value>, keyword: &str, value: usize, bound: Bound) {
-    let Some(candidate) = u128::try_from(value).ok().and_then(json_number_from_u128) else {
-        return;
-    };
+    let candidate = Number::from(value);
     insert_stricter_number(object, keyword, &candidate, bound);
 }
 
@@ -542,8 +538,8 @@ fn number_is_positive(number: &Number) -> bool {
 }
 
 fn combined_integer_multiple(existing: &Number, candidate: &Number) -> Option<Number> {
-    let existing = json_number_as_i128(existing)?;
-    let candidate = json_number_as_i128(candidate)?;
+    let existing = existing.as_i128()?;
+    let candidate = candidate.as_i128()?;
     if existing <= 0 || candidate <= 0 {
         return None;
     }
@@ -551,7 +547,7 @@ fn combined_integer_multiple(existing: &Number, candidate: &Number) -> Option<Nu
     existing
         .checked_div(gcd)?
         .checked_mul(candidate)
-        .and_then(json_number_from_i128)
+        .and_then(Number::from_i128)
 }
 
 fn gcd_i128(mut left: i128, mut right: i128) -> i128 {

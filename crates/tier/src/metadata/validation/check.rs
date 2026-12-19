@@ -1,10 +1,14 @@
+use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
 
 use super::super::paths::{
-    join_explicit_array_segments, normalize_check_path, normalize_check_path_group_specs,
-    path_spec_to_public_path,
+    normalize_check_path, normalize_check_path_group_specs, path_spec_to_public_path,
 };
-use super::super::{MetadataPathSpec, ValidationCheck, ValidationCheckSpec};
+use super::super::{
+    ConfigMetadata, MetadataPathSpec, ValidationCheck, ValidationCheckSpec, resolve_checked_aliases,
+};
+use crate::ConfigError;
+use serde_json::Value;
 
 impl ValidationCheck {
     /// Returns a stable machine-readable rule identifier.
@@ -79,114 +83,73 @@ impl ValidationCheckSpec {
         }
     }
 
-    pub(in crate::metadata) fn prefixed(self, prefix: &MetadataPathSpec) -> Option<Self> {
-        if prefix.path.is_empty() {
-            return Some(self);
-        }
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &MetadataPathSpec> {
+        let (trigger, paths) = match self {
+            Self::AtLeastOneOf { paths }
+            | Self::ExactlyOneOf { paths }
+            | Self::MutuallyExclusive { paths } => (None, paths),
+            Self::RequiredWith { path, requires } | Self::RequiredIf { path, requires, .. } => {
+                (Some(path), requires)
+            }
+        };
+        trigger.into_iter().chain(paths)
+    }
 
+    pub(crate) fn paths_mut(
+        &mut self,
+    ) -> (Option<&mut MetadataPathSpec>, &mut Vec<MetadataPathSpec>) {
         match self {
-            Self::AtLeastOneOf { paths } => Some(Self::AtLeastOneOf {
-                paths: prefix_path_specs(paths, prefix),
-            })
-            .and_then(Self::normalize_specs),
-            Self::ExactlyOneOf { paths } => Some(Self::ExactlyOneOf {
-                paths: prefix_path_specs(paths, prefix),
-            })
-            .and_then(Self::normalize_specs),
-            Self::MutuallyExclusive { paths } => Some(Self::MutuallyExclusive {
-                paths: prefix_path_specs(paths, prefix),
-            })
-            .and_then(Self::normalize_specs),
-            Self::RequiredWith { path, requires } => Some(Self::RequiredWith {
-                path: prefix_path_spec(path, prefix),
-                requires: prefix_path_specs(requires, prefix),
-            })
-            .and_then(Self::normalize_specs),
-            Self::RequiredIf {
-                path,
-                equals,
-                requires,
-            } => Some(Self::RequiredIf {
-                path: prefix_path_spec(path, prefix),
-                equals,
-                requires: prefix_path_specs(requires, prefix),
-            })
-            .and_then(Self::normalize_specs),
+            Self::AtLeastOneOf { paths }
+            | Self::ExactlyOneOf { paths }
+            | Self::MutuallyExclusive { paths } => (None, paths),
+            Self::RequiredWith { path, requires } | Self::RequiredIf { path, requires, .. } => {
+                (Some(path), requires)
+            }
         }
     }
 
-    pub(in crate::metadata) fn normalize_specs(self) -> Option<Self> {
-        match self {
-            Self::AtLeastOneOf { paths } if !paths.is_empty() => Some(Self::AtLeastOneOf { paths }),
-            Self::ExactlyOneOf { paths } if !paths.is_empty() => Some(Self::ExactlyOneOf { paths }),
-            Self::MutuallyExclusive { paths } if !paths.is_empty() => {
-                Some(Self::MutuallyExclusive { paths })
-            }
-            Self::RequiredWith { path, requires } if !requires.is_empty() => {
-                Some(Self::RequiredWith { path, requires })
-            }
-            Self::RequiredIf {
-                path,
-                equals,
-                requires,
-            } if !requires.is_empty() => Some(Self::RequiredIf {
-                path,
-                equals,
-                requires,
-            }),
-            _ => None,
+    pub(in crate::metadata) fn prefixed(mut self, prefix: &MetadataPathSpec) -> Self {
+        let (trigger, paths) = self.paths_mut();
+        for spec in trigger.into_iter().chain(paths) {
+            *spec = prefix.join(&spec.path, &spec.explicit_array_segments);
         }
+        self
     }
 }
 
-pub(crate) fn normalize_check_specs<I>(checks: I) -> Vec<ValidationCheckSpec>
-where
-    I: IntoIterator<Item = ValidationCheckSpec>,
-{
-    let mut normalized = Vec::new();
-    for check in checks {
-        let Some(check) = check.normalize_specs() else {
-            continue;
-        };
-        if !normalized.contains(&check) {
-            normalized.push(check);
+impl ConfigMetadata {
+    // Only the final configuration can establish whether a dotted numeric
+    // component and a bracket index refer to the same field.
+    pub(crate) fn resolve_check_aliases(&mut self, value: &Value) -> Result<(), ConfigError> {
+        if self.check_specs.is_empty() {
+            return Ok(());
         }
+        let aliases = self.alias_override_specs()?;
+        for check in &mut self.check_specs {
+            let (trigger, paths) = check.paths_mut();
+            for spec in trigger.into_iter().chain(paths.iter_mut()) {
+                (spec.path, spec.explicit_array_segments) = resolve_checked_aliases(
+                    &spec.path,
+                    &spec.explicit_array_segments,
+                    &aliases,
+                    value,
+                )
+                .map_err(|message| ConfigError::MetadataInvalid {
+                    path: spec.path.clone(),
+                    message: format!("invalid metadata path: {message}"),
+                })?;
+            }
+            let mut seen = BTreeSet::new();
+            paths.retain(|spec| seen.insert(spec.path.clone()));
+        }
+        let checks = std::mem::take(&mut self.check_specs);
+        self.extend_check_specs(checks);
+        Ok(())
     }
-    normalized
 }
 
 fn path_specs_to_public(paths: &[MetadataPathSpec]) -> Vec<String> {
     paths.iter().map(path_spec_to_public_path).collect()
-}
-
-fn prefix_path_specs(
-    paths: Vec<MetadataPathSpec>,
-    prefix: &MetadataPathSpec,
-) -> Vec<MetadataPathSpec> {
-    paths
-        .into_iter()
-        .map(|path| prefix_path_spec(path, prefix))
-        .collect()
-}
-
-fn prefix_path_spec(path: MetadataPathSpec, prefix: &MetadataPathSpec) -> MetadataPathSpec {
-    let prefix_segments = prefix
-        .path
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .count();
-    MetadataPathSpec {
-        path: if path.path.is_empty() {
-            prefix.path.clone()
-        } else {
-            format!("{}.{}", prefix.path, path.path)
-        },
-        explicit_array_segments: join_explicit_array_segments(
-            &prefix.explicit_array_segments,
-            prefix_segments,
-            &path.explicit_array_segments,
-        ),
-    }
 }
 
 impl Display for ValidationCheck {

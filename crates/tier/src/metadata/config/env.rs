@@ -5,40 +5,40 @@ use crate::metadata::paths::{render_metadata_path, validate_metadata_path};
 use crate::path::render_path_with_explicit_array_segments;
 
 use super::super::{ConfigMetadata, EnvDecoder, EnvOverrideSpec};
-use super::alias::{alias_override_specs, canonicalize_path_with_alias_specs_and_array_segments};
+use super::alias::{AliasContext, alias_override_specs, resolve_aliases};
 
 impl ConfigMetadata {
     pub(crate) fn canonicalize_env_decoder_paths(&mut self) -> Result<(), ConfigError> {
+        if !self
+            .fields
+            .iter()
+            .any(|field| field.standalone_env_decoder().is_some())
+        {
+            return Ok(());
+        }
         let alias_specs = alias_override_specs(
             self.fields
                 .iter()
-                .filter(|field| !field.is_env_decoder_only()),
+                .filter(|field| field.standalone_env_decoder().is_none()),
         )?;
 
         let mut seen = BTreeMap::<String, (String, BTreeSet<usize>, EnvDecoder)>::new();
         for field in &mut self.fields {
-            if !field.is_env_decoder_only() {
+            let Some(decoder) = field.standalone_env_decoder() else {
                 continue;
-            }
+            };
 
             let original_path = field.path.clone();
-            let (canonical, explicit_array_segments) =
-                canonicalize_path_with_alias_specs_and_array_segments(
-                    &original_path,
-                    &field.path_explicit_array_segments,
-                    &alias_specs,
-                    None,
-                );
+            let (canonical, explicit_array_segments) = resolve_aliases(
+                &original_path,
+                &field.path_explicit_array_segments,
+                &alias_specs,
+                AliasContext::Metadata,
+            );
             let display_path = render_path_with_explicit_array_segments(
                 &original_path,
                 &field.path_explicit_array_segments,
             );
-            let Some(decoder) = field.env_decode else {
-                return Err(ConfigError::MetadataInvalid {
-                    path: original_path,
-                    message: "environment decoder metadata is missing a decoder".to_owned(),
-                });
-            };
             if let Some((first_path, first_segments, first_decoder)) = seen.get(&canonical)
                 && (first_path != &display_path
                     || first_segments != &explicit_array_segments
@@ -59,7 +59,7 @@ impl ConfigMetadata {
             field.set_path_with_array_intent(canonical, explicit_array_segments);
         }
 
-        self.normalize();
+        self.normalize_fields();
         Ok(())
     }
 
@@ -110,13 +110,12 @@ impl ConfigMetadata {
                 Some(specs) => specs,
                 None => alias_specs.insert(self.alias_override_specs()?),
             };
-            let (canonical, explicit_array_segments) =
-                canonicalize_path_with_alias_specs_and_array_segments(
-                    &field.path,
-                    &field.path_explicit_array_segments,
-                    alias_specs,
-                    None,
-                );
+            let (canonical, explicit_array_segments) = resolve_aliases(
+                &field.path,
+                &field.path_explicit_array_segments,
+                alias_specs,
+                AliasContext::Metadata,
+            );
             if let Some(first_env) = canonical_targets.insert(canonical.clone(), env.clone())
                 && first_env != *env
             {

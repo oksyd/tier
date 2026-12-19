@@ -34,12 +34,9 @@ fn validate_declared_metadata(
     failures: &mut ValidationFailures,
 ) {
     let mut errors = validate_declared_rules(normalized_value, metadata, report);
-    errors.extend(validate_declared_checks(
-        normalized_value,
-        metadata,
-        report.secret_paths(),
-    ));
-    enrich_validation_errors(&mut errors, report);
+    let mut checks = validate_declared_checks(normalized_value, metadata, report.secret_paths());
+    enrich_validation_errors(&mut checks, report);
+    errors.extend(checks);
     if !errors.is_empty() {
         failures.push(ValidationFailure::declared(errors));
         return;

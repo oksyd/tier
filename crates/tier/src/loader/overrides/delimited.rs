@@ -1,147 +1,75 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DelimitedField {
-    value: String,
-    quoted: bool,
+use serde_json::{Map, Value};
+
+pub(super) fn parse_csv(raw: &str) -> Result<Value, String> {
+    fields(raw)
+        .map(|field| decode_field(field, "csv").map(Value::String))
+        .collect::<Result<_, _>>()
+        .map(Value::Array)
 }
 
-pub(super) fn parse_csv_fields(raw: &str) -> Result<Vec<String>, String> {
-    parse_delimited_fields(raw, ',').map(filter_empty_unquoted_fields)
-}
-
-pub(super) fn parse_key_value_fields(raw: &str) -> Result<Vec<String>, String> {
-    parse_key_value_delimited_fields(raw, ',').map(filter_empty_unquoted_fields)
-}
-
-fn filter_empty_unquoted_fields(fields: Vec<DelimitedField>) -> Vec<String> {
-    fields
-        .into_iter()
-        .filter(|field| field.quoted || !field.value.is_empty())
-        .map(|field| field.value)
-        .collect()
-}
-
-fn parse_delimited_fields(raw: &str, delimiter: char) -> Result<Vec<DelimitedField>, String> {
-    let mut fields = Vec::new();
-    let mut chars = raw.chars().peekable();
-
-    loop {
-        consume_horizontal_whitespace(&mut chars);
-        if chars.peek().is_none() {
-            break;
-        }
-
-        let field = if chars.peek() == Some(&'"') {
-            chars.next();
-            let value = parse_quoted_field(&mut chars, "csv")?;
-            consume_horizontal_whitespace(&mut chars);
-            DelimitedField {
-                value,
-                quoted: true,
-            }
+pub(super) fn parse_key_value_map(raw: &str) -> Result<Value, String> {
+    let mut map = Map::new();
+    for field in fields(raw) {
+        let entry;
+        let (key, value) = if field.starts_with('"') {
+            entry = decode_field(field, "key_value_map")?;
+            let (key, value) = split_entry(&entry)?;
+            (key, value.to_owned())
         } else {
-            DelimitedField {
-                value: parse_unquoted_field(&mut chars, delimiter)
-                    .trim()
-                    .to_owned(),
-                quoted: false,
+            let (key, value) = split_entry(field)?;
+            if key.contains('"') {
+                return Err("unexpected quote in key_value_map key".to_owned());
             }
+            (key, decode_field(value.trim(), "key_value_map")?)
         };
-        fields.push(field);
-
-        match chars.peek() {
-            Some(ch) if *ch == delimiter => {
-                chars.next();
-            }
-            Some(ch) => {
-                return Err(format!(
-                    "invalid csv field separator `{ch}`, expected `{delimiter}`"
-                ));
-            }
-            None => break,
+        if map.insert(key.to_owned(), Value::String(value)).is_some() {
+            return Err(format!("duplicate key_value_map key `{key}`"));
         }
     }
-
-    Ok(fields)
+    Ok(Value::Object(map))
 }
 
-fn parse_key_value_delimited_fields(
-    raw: &str,
-    delimiter: char,
-) -> Result<Vec<DelimitedField>, String> {
-    let mut fields = Vec::new();
-    let mut chars = raw.chars().peekable();
-    let mut value = String::new();
+fn split_entry(entry: &str) -> Result<(&str, &str), String> {
+    let (key, value) = entry
+        .split_once('=')
+        .ok_or_else(|| format!("invalid key_value_map entry `{entry}`, expected key=value"))?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("key_value_map entries must not use an empty key".to_owned());
+    }
+    Ok((key, value))
+}
+
+// Escaped quotes occur in pairs and therefore leave the quoting state unchanged.
+fn fields(raw: &str) -> impl Iterator<Item = &str> {
     let mut quoted = false;
-
-    while let Some(ch) = chars.next() {
-        if ch == delimiter {
-            fields.push(DelimitedField {
-                value: value.trim().to_owned(),
-                quoted,
-            });
-            value.clear();
-            quoted = false;
-            continue;
-        }
-
+    raw.split(move |ch| {
         if ch == '"' {
-            quoted = true;
-            value.push_str(&parse_quoted_field(&mut chars, "key_value_map")?);
-            continue;
+            quoted = !quoted;
         }
-
-        value.push(ch);
-    }
-
-    fields.push(DelimitedField {
-        value: value.trim().to_owned(),
-        quoted,
-    });
-
-    Ok(fields)
+        ch == ',' && !quoted
+    })
+    .map(str::trim)
+    .filter(|field| !field.is_empty())
 }
 
-fn parse_quoted_field<I>(
-    chars: &mut std::iter::Peekable<I>,
-    context: &str,
-) -> Result<String, String>
-where
-    I: Iterator<Item = char>,
-{
+fn decode_field(field: &str, context: &str) -> Result<String, String> {
+    let Some(mut rest) = field.strip_prefix('"') else {
+        if field.contains('"') {
+            return Err(format!("unexpected quote in {context} field"));
+        }
+        return Ok(field.to_owned());
+    };
     let mut value = String::new();
-    loop {
-        match chars.next() {
-            Some('"') if chars.peek() == Some(&'"') => {
-                chars.next();
-                value.push('"');
-            }
-            Some('"') => return Ok(value),
-            Some(ch) => value.push(ch),
-            None => return Err(format!("unterminated quoted {context} field")),
+    while let Some((part, tail)) = rest.split_once('"') {
+        value.push_str(part);
+        if tail.is_empty() {
+            return Ok(value);
         }
+        rest = tail
+            .strip_prefix('"')
+            .ok_or_else(|| format!("unexpected text after quoted {context} field"))?;
+        value.push('"');
     }
-}
-
-fn parse_unquoted_field<I>(chars: &mut std::iter::Peekable<I>, delimiter: char) -> String
-where
-    I: Iterator<Item = char>,
-{
-    let mut value = String::new();
-    while let Some(ch) = chars.peek().copied() {
-        if ch == delimiter {
-            break;
-        }
-        chars.next();
-        value.push(ch);
-    }
-    value
-}
-
-fn consume_horizontal_whitespace<I>(chars: &mut std::iter::Peekable<I>)
-where
-    I: Iterator<Item = char>,
-{
-    while matches!(chars.peek(), Some(' ' | '\t')) {
-        chars.next();
-    }
+    Err(format!("unterminated quoted {context} field"))
 }

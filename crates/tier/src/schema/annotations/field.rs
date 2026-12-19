@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::FieldMetadata;
 
@@ -83,13 +83,13 @@ fn insert_source_policy_annotations(object: &mut Map<String, Value>, field: &Fie
 fn insert_validation_annotations(object: &mut Map<String, Value>, field: &FieldMetadata) {
     apply_validation_schema_keywords(object, field);
     if !field.validations.is_empty() {
-        object.insert(
-            "x-tier-validate".to_owned(),
-            serde_json::to_value(&field.validations).unwrap_or_else(|_| Value::Array(Vec::new())),
-        );
+        object.insert("x-tier-validate".to_owned(), json!(field.validations));
     }
-    if let Some(validation_config) = field.validation_config_json() {
-        object.insert("x-tier-validation-config".to_owned(), validation_config);
+    if !field.validation_configs.is_empty() {
+        object.insert(
+            "x-tier-validation-config".to_owned(),
+            json!(field.validation_configs),
+        );
     }
 }
 

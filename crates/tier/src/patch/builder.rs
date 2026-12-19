@@ -1,23 +1,25 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::loader::{record_direct_array_state, record_indexed_array_state};
-use crate::path::join_path;
-use crate::{ConfigError, Layer, SourceKind, SourceTrace};
+use crate::loader::{ensure_path_safe_keys, invalid_concrete_path_segment};
+use crate::metadata::{AliasContext, AliasOverrideSpec, resolve_aliases};
+use crate::path::{
+    UnknownNumeric, insert_resolved_value, join_path, normalize_external_path_with_explicit_arrays,
+    path_prefixes, resolve_write_path,
+};
+use crate::{ConfigError, ConfigMetadata, Layer, SourceKind, SourceTrace, TierPatch};
 
-use super::path::{canonicalize_patch_path, parse_patch_path, patch_indexed_array_container_paths};
-use super::write::{claim_patch_path, insert_patch_value};
+use super::write::claim_patch_path;
 
 /// Hidden helper used by the `TierPatch` derive macro.
 #[doc(hidden)]
 pub struct PatchLayerBuilder {
     layer: Layer,
-    shape: Value,
+    shape: Option<Value>,
     claimed_paths: BTreeSet<String>,
-    current_array_lengths: BTreeMap<String, usize>,
-    deferred_writes: Option<Vec<(String, Value)>>,
+    writes: Vec<PatchWrite>,
 }
 
 impl PatchLayerBuilder {
@@ -37,22 +39,14 @@ impl PatchLayerBuilder {
         Self::from_trace_with_shape(trace, Value::Object(Map::new()))
     }
 
-    #[must_use]
-    pub(crate) fn from_trace_deferred(trace: SourceTrace) -> Self {
-        let mut builder = Self::from_trace(trace);
-        builder.deferred_writes = Some(Vec::new());
-        builder
-    }
-
     /// Creates a builder from an explicit source trace and an existing shape.
     #[must_use]
     pub fn from_trace_with_shape(trace: SourceTrace, shape: Value) -> Self {
         Self {
             layer: Layer::empty(trace),
-            shape,
+            shape: Some(shape),
             claimed_paths: BTreeSet::new(),
-            current_array_lengths: BTreeMap::new(),
-            deferred_writes: None,
+            writes: Vec::new(),
         }
     }
 
@@ -61,31 +55,43 @@ impl PatchLayerBuilder {
     pub fn finish(self) -> Layer {
         self.layer
     }
-
-    pub(crate) fn finish_deferred(self) -> DeferredPatchLayer {
-        DeferredPatchLayer {
-            trace: self.layer.trace,
-            writes: self.deferred_writes.unwrap_or_default(),
-        }
-    }
 }
 
 pub(crate) struct DeferredPatchLayer {
     trace: SourceTrace,
-    writes: Vec<(String, Value)>,
+    writes: Vec<PatchWrite>,
 }
 
 impl DeferredPatchLayer {
-    pub(crate) fn into_layer_with_shape(self, shape: Value) -> Result<Layer, ConfigError> {
-        let mut builder = PatchLayerBuilder::from_trace_with_shape(self.trace, shape);
-        for (path, value) in self.writes {
-            builder.insert_value(&path, value)?;
-        }
-        Ok(builder.finish())
+    pub(crate) fn capture(
+        trace: SourceTrace,
+        patch: &impl TierPatch,
+    ) -> Result<Option<Self>, ConfigError> {
+        let mut builder = PatchLayerBuilder {
+            layer: Layer::empty(trace),
+            shape: None,
+            claimed_paths: BTreeSet::new(),
+            writes: Vec::new(),
+        };
+        patch.write_layer(&mut builder, "")?;
+        Ok((!builder.writes.is_empty()).then_some(Self {
+            trace: builder.layer.trace,
+            writes: builder.writes,
+        }))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.writes.is_empty()
+    pub(crate) fn into_layer(
+        self,
+        shape: &Value,
+        metadata: &ConfigMetadata,
+    ) -> Result<Layer, ConfigError> {
+        let aliases = metadata.alias_override_specs()?;
+        let mut layer = Layer::empty(self.trace);
+        let mut claimed = BTreeSet::new();
+        for write in self.writes {
+            write.apply(&mut layer, &mut claimed, shape, &aliases)?;
+        }
+        Ok(layer)
     }
 }
 
@@ -118,60 +124,83 @@ impl PatchLayerBuilder {
             path: path.to_owned(),
             message,
         };
-        let (mut segments, explicit) = parse_patch_path(path).map_err(&invalid_path)?;
-        if let Some(writes) = &mut self.deferred_writes {
-            // The base may come from files or earlier overrides. Resolve
-            // object keys and array indices only when that base is available.
-            claim_patch_path(
-                &self.layer.trace.name,
-                &segments.join("."),
-                &mut self.claimed_paths,
-            )?;
-            writes.push((path.to_owned(), value));
-            return Ok(());
+        let (path, explicit) =
+            normalize_external_path_with_explicit_arrays(path).map_err(&invalid_path)?;
+        if path.is_empty() {
+            return Err(invalid_path(
+                "configuration path cannot be empty".to_owned(),
+            ));
         }
-        let arrays =
-            canonicalize_patch_path(&self.shape, &self.layer.value, &mut segments, &explicit)
-                .map_err(&invalid_path)?;
-        let canonical = segments.join(".");
-        claim_patch_path(&self.layer.trace.name, &canonical, &mut self.claimed_paths)?;
-        let containers = patch_indexed_array_container_paths(&segments, &arrays);
-        record_indexed_array_state(
-            &mut self.current_array_lengths,
-            &mut self.layer.indexed_array_base_lengths,
-            &canonical,
-            &containers,
-        );
-        if value.is_array() {
-            record_direct_array_state(
-                &mut self.current_array_lengths,
-                &mut self.layer.indexed_array_base_lengths,
-                &canonical,
-                &value,
-            );
-            self.layer.direct_array_paths.insert(canonical.clone());
+        if let Some((_, message)) = invalid_concrete_path_segment(&path) {
+            return Err(invalid_path(message));
         }
-        insert_patch_value(&mut self.layer.value, &segments, &arrays, 0, value)
-            .map_err(invalid_path)?;
-        self.layer.indexed_array_paths.extend(containers);
-        self.record_entry_prefixes(&segments, &canonical);
-        Ok(())
+        ensure_path_safe_keys(&value, &path)?;
+        let write = PatchWrite {
+            path,
+            explicit,
+            value,
+        };
+        if let Some(shape) = &self.shape {
+            write.apply(&mut self.layer, &mut self.claimed_paths, shape, &[])
+        } else {
+            claim_patch_path(&self.layer.trace.name, &write.path, &mut self.claimed_paths)?;
+            self.writes.push(write);
+            Ok(())
+        }
     }
+}
 
-    fn record_entry_prefixes(&mut self, segments: &[String], canonical_path: &str) {
-        self.layer
-            .entries
-            .insert(canonical_path.to_owned(), self.layer.trace.clone());
-        let mut prefix = String::new();
-        for segment in segments {
-            if !prefix.is_empty() {
-                prefix.push('.');
-            }
-            prefix.push_str(segment);
-            self.layer
-                .entries
-                .entry(prefix.clone())
-                .or_insert_with(|| self.layer.trace.clone());
+struct PatchWrite {
+    path: String,
+    explicit: BTreeSet<usize>,
+    value: Value,
+}
+
+impl PatchWrite {
+    fn apply(
+        self,
+        layer: &mut Layer,
+        claimed: &mut BTreeSet<String>,
+        shape: &Value,
+        aliases: &[AliasOverrideSpec],
+    ) -> Result<(), ConfigError> {
+        let Self {
+            mut path,
+            mut explicit,
+            value,
+        } = self;
+        // A parent alias can expose a different container or a fixed array index.
+        if !aliases.is_empty() {
+            (path, explicit) =
+                resolve_aliases(&path, &explicit, aliases, AliasContext::Lookup(shape));
         }
+        let invalid_path = |message| ConfigError::InvalidPatch {
+            name: layer.trace.name.clone(),
+            path: path.clone(),
+            message,
+        };
+        let (canonical, arrays) = resolve_write_path(
+            Some(&layer.value),
+            Some(shape),
+            &path,
+            &explicit,
+            UnknownNumeric::Key,
+        )
+        .map_err(&invalid_path)?;
+        claim_patch_path(&layer.trace.name, &canonical, claimed)?;
+        let direct_array = value.is_array();
+        insert_resolved_value(&mut layer.value, &canonical, &arrays, value)
+            .map_err(invalid_path)?;
+        if direct_array {
+            layer.direct_array_paths.insert(canonical.clone());
+        }
+        layer.record_array_containers(&canonical, &arrays);
+        for prefix in path_prefixes(&canonical) {
+            layer
+                .entries
+                .entry(prefix.to_owned())
+                .or_insert_with(|| layer.trace.clone());
+        }
+        Ok(())
     }
 }

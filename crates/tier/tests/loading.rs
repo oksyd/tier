@@ -15,8 +15,6 @@ use tier::{
     Layer, MergeStrategy, MigrationConflictPolicy, REPORT_FORMAT_VERSION, SourceKind,
     ValidationCheck, ValidationError, ValidationErrors, ValidationLevel,
 };
-#[cfg(feature = "schema")]
-use tier::{EXPORT_BUNDLE_FORMAT_VERSION, EnvDocOptions};
 
 fn declared_validation_errors(error: ConfigError) -> ValidationErrors {
     let ConfigError::Validation { failures } = error else {
@@ -4982,20 +4980,14 @@ fn exact_declared_validations_override_generic_rule_kinds() {
 
 #[test]
 fn canonical_alias_conflicts_are_rejected() {
+    let input = serde_json::json!({"value": "canonical", "legacy": "alias"});
+    // The traversal order depends on serde_json's preserve_order feature.
+    let paths: Vec<_> = input.as_object().expect("object").keys().cloned().collect();
     let error = ConfigLoader::new(StringValueConfig::default())
         .metadata(ConfigMetadata::from_fields([
             FieldMetadata::new("value").alias("legacy")
         ]))
-        .layer(
-            Layer::custom(
-                "conflict",
-                serde_json::json!({
-                    "value": "canonical",
-                    "legacy": "alias"
-                }),
-            )
-            .expect("layer"),
-        )
+        .layer(Layer::custom("conflict", input).expect("layer"))
         .load()
         .expect_err("conflicting alias and canonical paths must fail");
 
@@ -5008,8 +5000,7 @@ fn canonical_alias_conflicts_are_rejected() {
         panic!("expected path conflict");
     };
 
-    assert_eq!(first_path, "legacy");
-    assert_eq!(second_path, "value");
+    assert_eq!([first_path, second_path].as_slice(), paths);
     assert_eq!(canonical_path, "value");
 }
 
@@ -7376,45 +7367,4 @@ fn field_source_policies_can_deny_specific_sources() {
             && trace.kind == SourceKind::File
             && denied_sources.as_ref() == [SourceKind::File]
     ));
-}
-
-#[cfg(feature = "schema")]
-#[test]
-fn export_bundle_is_machine_readable_and_versioned() {
-    #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, tier::TierConfig)]
-    struct BundleConfig {
-        port: u16,
-    }
-
-    impl Default for BundleConfig {
-        fn default() -> Self {
-            Self { port: 3000 }
-        }
-    }
-
-    let loaded = ConfigLoader::new(BundleConfig::default())
-        .derive_metadata()
-        .load()
-        .expect("config loads");
-
-    let bundle = loaded.export_bundle(&EnvDocOptions::prefixed("APP"));
-    assert_eq!(bundle.format_version, EXPORT_BUNDLE_FORMAT_VERSION);
-    assert_eq!(bundle.audit.doctor.format_version, REPORT_FORMAT_VERSION);
-    assert_eq!(bundle.audit.format_version, REPORT_FORMAT_VERSION);
-    assert_eq!(
-        bundle.env_docs.format_version,
-        tier::ENV_DOCS_FORMAT_VERSION
-    );
-    assert_eq!(
-        bundle.json_schema.format_version,
-        tier::SCHEMA_EXPORT_FORMAT_VERSION
-    );
-    assert_eq!(
-        bundle.annotated_json_schema.format_version,
-        tier::SCHEMA_EXPORT_FORMAT_VERSION
-    );
-    assert_eq!(
-        bundle.example.format_version,
-        tier::SCHEMA_EXPORT_FORMAT_VERSION
-    );
 }

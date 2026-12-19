@@ -79,7 +79,16 @@ impl ConfigMetadata {
     /// Resolves the effective merge strategy for a concrete configuration path.
     #[must_use]
     pub fn merge_strategy_for(&self, path: &str) -> Option<MergeStrategy> {
-        let mut fields = self.matching_fields_for_path(path).into_iter();
+        let path = crate::path::normalize_external_path(path).ok()?;
+        self.merge_strategy_at(&path, &|_| false)
+    }
+
+    pub(crate) fn merge_strategy_at(
+        &self,
+        path: &str,
+        is_array: &dyn Fn(&str) -> bool,
+    ) -> Option<MergeStrategy> {
+        let mut fields = self.matching_fields_for_path(path, is_array).into_iter();
         let mut strategy = fields.next()?.merge;
         for field in fields {
             if field.merge_explicit {
