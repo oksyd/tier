@@ -1,8 +1,17 @@
+## [0.1.23] - 2026-12-19
+
+### 🐛 Bug Fixes
+
+- [**breaking**] Correct config resolution, secret redaction and reload behavior
 ## [0.1.22] - 2026-12-01
 
 ### 🚀 Features
 
 - Simplify loader, watcher and report APIs
+
+### ⚙️ Miscellaneous Tasks
+
+- Release version 0.1.22
 ## [0.1.21] - 2026-09-22
 
 ### 🚀 Features
