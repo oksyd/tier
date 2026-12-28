@@ -3,6 +3,10 @@
 ### 🐛 Bug Fixes
 
 - [**breaking**] Correct config resolution, secret redaction and reload behavior
+
+### ⚙️ Miscellaneous Tasks
+
+- Release version 0.1.23
 ## [0.1.22] - 2026-12-01
 
 ### 🚀 Features

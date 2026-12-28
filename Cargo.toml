@@ -4,13 +4,13 @@ default-members = ["crates/tier"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.23"
+version = "0.1.24"
 edition = "2024"
 rust-version = "1.101.0"
 repository = "https://github.com/lvillis/tier-rs"
 
 [workspace.dependencies]
-tier-derive = { path = "crates/tier-derive", version = "=0.1.23", default-features = false }
+tier-derive = { path = "crates/tier-derive", version = "=0.1.24", default-features = false }
 
 clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "usage"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
