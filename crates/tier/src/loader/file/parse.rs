@@ -78,7 +78,7 @@ pub(super) fn parse_file_value(
             message: error.to_string(),
         }),
         #[cfg(feature = "yaml")]
-        FileFormat::Yaml => serde_yaml::from_str(content).map_err(|error| ConfigError::ParseFile {
+        FileFormat::Yaml => yaml_serde::from_str(content).map_err(|error| ConfigError::ParseFile {
             path: path.to_path_buf(),
             format,
             location: error.location().map(|location| LineColumn {

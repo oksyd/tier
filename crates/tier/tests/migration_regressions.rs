@@ -447,6 +447,17 @@ fn rename_policies_keep_coercion_with_the_selected_value() {
 }
 
 #[test]
+fn removing_an_out_of_bounds_array_element_is_a_noop() {
+    let loaded = ConfigLoader::new(json!({"version": 0, "values": [1, 2]}))
+        .config_version("version", 1)
+        .migration(ConfigMigration::remove("values[2]", 1))
+        .load()
+        .unwrap();
+    assert_eq!(loaded.config()["values"], json!([1, 2]));
+    assert!(loaded.report().migrations().is_empty());
+}
+
+#[test]
 fn removing_array_elements_shifts_remaining_coercion_and_sources() {
     #[derive(Debug, Serialize, Deserialize)]
     struct Config {

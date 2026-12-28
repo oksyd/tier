@@ -3,7 +3,7 @@
 Typed configuration from defaults, files, environment variables, and CLI overrides.
 Inspect where values came from with a diagnostic report.
 
-Requires **Rust 1.100.1 or later**.
+Requires **Rust 1.101.0 or later**.
 
 ## Install
 

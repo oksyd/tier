@@ -3,7 +3,7 @@
 A Rust library for typed configuration from defaults, files, environment variables,
 and command-line overrides, with value provenance and validation.
 
-Requires **Rust 1.100.1 or later**. TOML is enabled by default.
+Requires **Rust 1.101.0 or later**. TOML is enabled by default.
 
 ## Documentation
 
@@ -28,7 +28,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-CI checks Rust 1.100.1 and stable, feature combinations, documentation, and package
+CI checks Rust 1.101.0 and stable, feature combinations, documentation, and package
 builds. `Cargo.lock` is generated locally and ignored; CI resolves dependencies
 from the manifests on a fresh checkout.
 

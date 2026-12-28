@@ -483,10 +483,7 @@ fn take_value_at_path(root: &mut Value, path: &str) -> Option<Value> {
     let (parent, key) = path.rsplit_once('.').unwrap_or(("", path));
     match get_value_at_path_mut(root, parent)? {
         Value::Object(map) => map.remove(key),
-        Value::Array(values) => {
-            let index = parse_array_index_segment(key).ok()?;
-            (index < values.len()).then(|| values.remove(index))
-        }
+        Value::Array(values) => values.try_remove(parse_array_index_segment(key).ok()?),
         _ => None,
     }
 }

@@ -6,25 +6,25 @@ resolver = "3"
 [workspace.package]
 version = "0.1.23"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 repository = "https://github.com/lvillis/tier-rs"
 
 [workspace.dependencies]
 tier-derive = { path = "crates/tier-derive", version = "=0.1.23", default-features = false }
 
 clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "usage"] }
-notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
-proc-macro2 = { version = "1.0.107", default-features = false, features = ["proc-macro"] }
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+proc-macro2 = { version = "1.0.113", default-features = false, features = ["proc-macro"] }
 quote = { version = "1.0.47", default-features = false, features = ["proc-macro"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 serde_path_to_error = { version = "0.1.20", default-features = false }
-serde_yaml = { version = "0.9.34", default-features = false }
-syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro"] }
-thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+syn = { version = "3.0.12", default-features = false, features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro"] }
+thiserror = { version = "2.0.27", default-features = false, features = ["std"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+yaml_serde = { version = "0.10.7", default-features = false, features = ["std"] }
 
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 tempfile = { version = "3.27.0", default-features = false, features = ["getrandom"] }

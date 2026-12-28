@@ -125,7 +125,7 @@ impl PatchLayerBuilder {
             message,
         };
         let (path, explicit) =
-            normalize_external_path_with_explicit_arrays(path).map_err(&invalid_path)?;
+            normalize_external_path_with_explicit_arrays(path).map_err(invalid_path)?;
         if path.is_empty() {
             return Err(invalid_path(
                 "configuration path cannot be empty".to_owned(),
@@ -186,7 +186,7 @@ impl PatchWrite {
             &explicit,
             UnknownNumeric::Key,
         )
-        .map_err(&invalid_path)?;
+        .map_err(invalid_path)?;
         claim_patch_path(&layer.trace.name, &canonical, claimed)?;
         let direct_array = value.is_array();
         insert_resolved_value(&mut layer.value, &canonical, &arrays, value)

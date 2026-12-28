@@ -60,7 +60,7 @@ impl OverrideLayer {
             &explicit_array_segments,
             UnknownNumeric::Index,
         )
-        .map_err(&invalid)?;
+        .map_err(invalid)?;
         claim_arg_path(
             &source_name,
             &path,

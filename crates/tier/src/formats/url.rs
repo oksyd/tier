@@ -156,6 +156,15 @@ mod tests {
     use super::is_valid_url;
 
     #[test]
+    fn each_percent_escape_requires_two_hex_digits() {
+        assert!(is_valid_url("https://example.com/%20%2f"));
+        assert!(!is_valid_url("https://example.com/%"));
+        assert!(!is_valid_url("https://example.com/%2"));
+        assert!(!is_valid_url("https://example.com/%0%20"));
+        assert!(!is_valid_url("https://example.com/%20%zz"));
+    }
+
+    #[test]
     fn validates_general_urls_without_external_parser() {
         assert!(is_valid_url("https://example.com:8443/path?q=1#frag"));
         assert!(is_valid_url("HTTPS://example.com"));
